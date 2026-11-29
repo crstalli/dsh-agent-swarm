@@ -1,298 +1,95 @@
-# DSH Agent Swarm - Discord Bridge Integration
+# Discord bot — channel mirror
 
-## Overview
+A **standalone** Discord bot (`discord-bot.js`, ~1500 lines) that mirrors DSH sessions into a
+Discord guild. Messages flow both ways. It is its own process and its own plugin — **not** part
+of the top-level `cordis.patch.yml`.
 
-The Discord bridge plugin automatically syncs DSH sessions to Discord channels in real-time. Each session gets its own Discord channel, messages flow bidirectionally, and detailed reasoning outputs are posted as threads.
+> **Not a PWA.** This is a Discord bot, not a web app. The hub's HTML dashboard is separate
+> (see [`../../coord-core/README.md`](../../coord-core/README.md)).
 
-## Features
+## Two sync layers
 
-✅ **Auto-channel creation** - New sessions automatically create Discord channels  
-✅ **Real-time sync** - Messages flow both ways instantly  
-✅ **Thread support** - Long messages and reasoning outputs use Discord threads  
-✅ **Session lifecycle** - Channels auto-delete when sessions archive  
-✅ **Permission sync** - Channel permissions reflect session access  
-✅ **Message history** - Full conversation history preserved  
+The bot runs two independent mirrors at once:
 
-## Architecture
+1. **Hub-store sync** — sessions and deliveries stored in the hub's JSON store
+   (via the hub REST API) are mirrored into channels, with deliveries appearing as messages and
+   long outputs as threads.
+2. **DSH harness layer** — mirrors **every live DSH session** by polling the hub's
+   `/api/harness/poll` (the bridge to the real gateway on port 3120). Each live session gets its
+   own channel under the cwd-based categories (`f / ai / cztl / windows / other`), the channel
+   **topic carries `DSH Session <apiId>`** as the restart-recovery key, channel names follow live
+   renames, and assistant output is relayed in-channel. Archived sessions collapse into a single
+   index channel to stay under the Discord guild channel cap. Purely additive — the hub-store sync
+   keeps running alongside it.
 
-```
-DSH Session → Hub Server → Discord Bridge → Discord Channel
-     ↑              ↑            ↑               ↑
-     └──────────────┴────────────┴───────────────┘
-              Bidirectional sync
-```
+Both layers poll the hub every **1.5 s** (keeps DSH→Discord sync inside the 5 s target).
 
-## Setup Instructions
+## Configuration
 
-### 1. Install Dependencies
+Config is read from `.env` (see [`.env.example`](.env.example)) or the environment:
 
-```bash
-cd /mnt/f/ai/plugins/dsh-agent-swarm/channel-ui/discord
-npm install discord.js
-```
+| Variable | Required | Default | Meaning |
+|----------|----------|---------|---------|
+| `DISCORD_TOKEN` | **yes** | — | Bot token. The bot **refuses to start** without it. |
+| `DISCORD_GUILD_ID` | — | — | The Discord server (guild) to mirror into. |
+| `DISCORD_CHANNEL_CATEGORY_ID` | — | — | Category under which session channels are created. |
+| `DSH_COORD_HUB_URL` | — | `http://127.0.0.1:4100` | Hub to talk to. |
+| `DSH_COORD_HUB_TOKEN` | — | `dev-token` | Bearer token for the hub API. |
 
-### 2. Configure Environment Variables
+The bot needs a **running hub** and, for the harness layer, a **running gateway** (the bridge
+spawns one automatically when the hub starts as a plugin).
 
-Create `.env` file or set environment variables:
+## Discord portal setup
 
-```bash
-# Discord Bot Token (from https://discord.com/developers/applications)
-export DISCORD_TOKEN="your_bot_token_here"
+- Enable the **Message Content** privileged gateway intent (required); the bot deliberately does
+  **not** request Guild Members.
+- Grant `MANAGE_CHANNELS`, `SEND_MESSAGES`, `READ_MESSAGE_HISTORY`, `CREATE_PUBLIC_THREADS`.
+- Invite with the `bot` scope and those permissions.
 
-# Discord Server Configuration
-export DISCORD_GUILD_ID="your_guild_id"
-export DISCORD_CHANNEL_CATEGORY_ID="your_category_id"
+## Resilience details
 
-# DSH Hub Configuration
-export DSH_COORD_HUB_URL="http://127.0.0.1:4100"
-export DSH_COORD_HUB_TOKEN="dev-token"
-```
+- **Outbox** — Discord→DSH posts that fail because the hub is briefly unreachable are queued
+  (max 1000, 20 attempts, 1 h max age) and drained once the hub answers, so nothing is dropped
+  during a hub restart.
+- **Dedup** — `postedDeliveries` prevents a delivery being posted twice across overlapping poll
+  windows.
+- **Restart recovery** — the `DSH Session <apiId>` channel topic is re-read on start, so the
+  bot reconnects its channels without losing the mapping.
+- **Pacing / throttling** — REST create/delete calls are paced (120 ms); per-channel renames
+  (60 s) and topic updates (5 s) are throttled.
 
-### 3. Create Discord Bot
+## State files
 
-1. Go to https://discord.com/developers/applications
-2. Create new application
-3. Go to Bot tab → Add Bot
-4. Copy token
-5. Enable permissions:
-   - Manage Channels
-   - Send Messages
-   - Read Message History
-   - Manage Threads
-   - Create Public Threads
-6. Invite bot to server with scope `bot` and permissions:
-   - `MANAGE_CHANNELS` (8)
-   - `SEND_MESSAGES` (2048)
-   - `READ_MESSAGE_HISTORY` (65536)
-   - `CREATE_PUBLIC_THREADS` (1)
+| File | Purpose |
+|------|---------|
+| [`harness-state.json`](harness-state.json) | Persisted harness cursor + channel maps (restart recovery). |
+| [`.harness-sync-paused`](.harness-sync-paused) | Marker that pauses harness sync (used by integration tests). |
+| [`bot.log`](bot.log) | Bot output log. |
+| [`.env` / `.env.example`](.env.example) | Live / sample configuration. |
 
-### 4. Start Discord Bridge
-
-```bash
-node /mnt/f/ai/plugins/dsh-agent-swarm/channel-ui/discord/discord-bot.js
-```
-
-## How It Works
-
-### Session → Channel Mapping
-
-Each DSH session automatically maps to a Discord channel:
-
-- **Session created** → Discord channel created in category
-- **Session archived** → Discord channel deleted
-- **Session updated** → Channel topic updated
-
-Channel naming: `{session-name | slugify}`  
-Channel topic: `DSH Session: {session-id}`
-
-### Message Flow
-
-#### Discord → DSH
-1. User sends message in Discord channel
-2. Bot captures message via Discord.js
-3. Message posted to session deliveries API
-4. Agent receives message in DSH
-
-#### DSH → Discord
-1. Agent posts delivery to session
-2. Hub server broadcasts update
-3. Bot receives update via polling
-4. Message posted to Discord channel
-5. Long messages (>1000 chars) use threads
-
-### Thread Support
-
-For detailed outputs:
-
-- **Long messages** (>1000 chars) → Posted as thread
-- **Reasoning outputs** → Dedicated thread with full details
-- **Tool outputs** → Collapsed in thread for readability
-
-## Testing
-
-### Automated Tests
-
-Run integration tests with screenshots:
+## Setup
 
 ```bash
-cd /mnt/f/ai/plugins/dsh-agent-swarm/tests
-./run-discord-tests.sh
+cd channel-ui/discord
+npm install
+cp .env.example .env     # then fill DISCORD_TOKEN, GUILD_ID, category id
+node discord-bot.js
 ```
 
-Tests include:
-- ✅ Session creation → Channel creation
-- ✅ Discord message → DSH delivery
-- ✅ DSH delivery → Discord message
-- ✅ Session archive → Channel deletion
-- ✅ Long message → Thread creation
+## Files
 
-### Manual Testing Checklist
+| File | Role |
+|------|------|
+| [`discord-bot.js`](discord-bot.js) | The bot: both sync layers, commands, outbox, state. |
+| [`package.json`](package.json) | Dependencies (`discord.js`, `node-fetch`). |
+| [`cordis.patch.yml`](cordis.patch.yml) | Standalone plugin manifest for the bot (env / hooks / discord config). |
+| [`.env.example`](.env.example) | Template for the env config. |
+| [`DISCORD-TESTING.md`](DISCORD-TESTING.md) | Discord-specific test notes. |
+| [`README.md`](README.md) | This file. |
 
-- [ ] Bot connects to Discord successfully
-- [ ] New session creates channel automatically
-- [ ] Messages sent in Discord appear in DSH
-- [ ] Agent responses appear in Discord
-- [ ] Long messages create threads
-- [ ] Archiving session deletes channel
-- [ ] Channel permissions work correctly
-- [ ] Message history preserved on restart
+## Env / links
 
-## Configuration Options
-
-### cordis.patch.yml
-
-```yaml
-# Plugin configuration
-- id: dsh-agent-swarm-channel-ui-discord
-  name: './channel-ui/discord/discord-bot.js'
-  
-  # Environment variables
-  env:
-    DISCORD_TOKEN: ${DISCORD_TOKEN}
-    DISCORD_GUILD_ID: ${DISCORD_GUILD_ID}
-    DISCORD_CHANNEL_CATEGORY_ID: ${DISCORD_CHANNEL_CATEGORY_ID}
-  
-  # Features
-  features:
-    auto_create_channels: true
-    auto_delete_channels: true
-    message_sync: true
-    thread_support: true
-```
-
-### Session Mapping Rules
-
-```javascript
-// Custom session → channel mapping
-sessionToChannel: {
-  naming: '{{session.name | slugify}}',
-  topic: 'DSH Session: {{session.id}}',
-  slowmode: 0, // No rate limiting
-  nsfw: false,
-  permission_overwrites: [
-    { id: GUILD_ID, allow: ['VIEW_CHANNEL'] }
-  ]
-}
-```
-
-## API Reference
-
-### Hub Server Endpoints
-
-The bridge uses these hub server APIs:
-
-```
-GET  /api/sessions           - List all sessions
-GET  /api/sessions/:id       - Get session details
-POST /api/sessions          - Create session
-POST /api/sessions/:id/archive - Archive session
-GET  /api/sessions/:id/deliveries - Get deliveries
-POST /api/sessions/:id/deliveries - Post delivery
-GET  /api/broadcast/subscribe - Subscribe to updates
-```
-
-### Discord Bot Events
-
-```javascript
-// Bot handles these events:
-client.on('messageCreate', handleDiscordMessage);
-client.on('channelCreate', handleChannelCreate);
-client.on('channelDelete', handleChannelDelete);
-```
-
-## Troubleshooting
-
-### Bot not connecting
-- Verify `DISCORD_TOKEN` is correct
-- Check bot has permissions in server
-- Ensure `DISCORD_GUILD_ID` is valid
-
-### Channels not creating
-- Verify `DISCORD_CHANNEL_CATEGORY_ID` exists
-- Check bot has `MANAGE_CHANNELS` permission
-- Ensure category is in correct guild
-
-### Messages not syncing
-- Verify hub server is running on port 4100
-- Check `DSH_COORD_HUB_TOKEN` matches
-- Verify network connectivity between systems
-
-### Rate limits
-- Default sync interval: 3 seconds
-- Max messages per minute: 100
-- Channels created in batches of 10
-
-## Performance
-
-- **Sync latency**: < 5 seconds
-- **Message throughput**: 100+ messages/minute
-- **Concurrent sessions**: 50+ sessions
-- **Channel creation**: ~2 seconds per channel
-- **Memory usage**: ~50MB per 100 sessions
-
-## Security
-
-- Bot token stored in environment variables
-- Hub API authenticated with token
-- Channel permissions synced from session data
-- Messages encrypted in transit (Discord + HTTPS)
-
-## Examples
-
-### Example 1: Session Auto-Creation
-
-```bash
-# Create session via DSH API
-curl -X POST http://127.0.0.1:4100/api/sessions \
-  -H "Authorization: Bearer dev-token" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Test Session", "projectId": "demo"}'
-
-# Result: Discord channel automatically created
-# Channel name: test-session
-# Channel topic: DSH Session: <session-id>
-```
-
-### Example 2: Message Flow
-
-```bash
-# User sends message in Discord
-# → Bot captures and posts to DSH
-curl http://127.0.0.1:4100/api/sessions/<id>/deliveries \
-  | grep "user_message_from_discord"
-
-# Agent responds
-# → Bot posts to Discord channel
-```
-
-### Example 3: Thread Creation
-
-When agent posts long reasoning output (>1000 chars):
-1. Short summary posted to main channel
-2. Full details posted as thread
-3. Thread named "Reasoning Details"
-4. Users can follow thread for full context
-
-## Screenshots
-
-Integration tests capture screenshots at:
-- `/mnt/f/ai/plugins/dsh-agent-swarm/tests/screenshots/`
-
-Expected screenshots:
-1. `hub-dashboard` - Hub server UI showing sessions
-2. `session-created` - New session in UI
-3. `discord-server-channels` - Discord server with session channels
-4. `message-delivered` - Message in session deliveries
-5. `long-message` - Long message triggering thread
-
-## Support
-
-For issues or questions:
-- Check logs: `/mnt/f/ai/plugins/dsh-agent-swarm/channel-ui/discord/logs/`
-- Review configuration: `cordis.patch.yml`
-- Test connectivity: `./run-discord-tests.sh`
-- Verify setup: `DISCORD_TOKEN`, `DISCORD_GUILD_ID`, `DSH_COORD_HUB_URL`
-
-## License
-
-Part of DSH Agent Swarm project - MIT License
+See [`../../docs/ENV.md`](../../docs/ENV.md#discord-bridge-channel-uidiscorddiscord-botjs) for the full
+env list, [`../../docs/API.md`](../../docs/API.md#harness-bridge-harness) for the `/harness/*` routes
+the harness layer polls, and [`../../docs/STATUS.md`](../../docs/STATUS.md) for the hub-token
+consistency note (bot and hub must agree on the token).

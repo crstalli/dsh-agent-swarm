@@ -1,111 +1,72 @@
-# DSH Agent Swarm - Tests
+# Tests & probes
 
-## Quick Start
+An ad-hoc **probe / integration / UI** harness — not a jest/vitest runner. The scripts hit a
+**running hub** (and, for some, the gateway + Discord bot) and print or screenshot results.
 
-### Verify Everything Working
-```bash
-./verify-plugins.sh
-```
+> See [`../docs/STATUS.md`](../docs/STATUS.md) for what is actually **verified** and which
+> claims were retracted. This directory is the source of that evidence.
 
-### Auto-Start Demo
-```bash
-node demo-auto-start.js
-```
+## The key probe: delivery retry + dead-letter
 
-### Full Integration Demo (with Playwright)
-```bash
-node playwright-integration.js
-```
+- **`busy-probe.js`** — drives a subscriber session into the *busy* state so the hub's delivery
+  engine can't deliver, and lets it run until the delivery is **dead-lettered**. This is the
+  evidence behind the delivery-engine verification in
+  [`../docs/STATUS.md`](../docs/STATUS.md) (see also `../docs/ARCHITECTURE.md`, "The message
+  delivery engine"). Captured output lives at `/mnt/f/ai/probe-busy.txt` and
+  `/mnt/f/ai/hubdb-demo/deliveriesAcked.json`.
 
-## Auto-Start Behavior
+## Integration / functionality
 
-The hub server **auto-starts** when DSH starts with a profile that includes the coord-core plugin.
+| Script | What it exercises |
+|--------|-------------------|
+| `functional-integration-test.js` | End-to-end hub flows (sessions, subscriptions, deliveries). |
+| `comprehensive-functionality-test.js` | Broad sweep of hub features. |
+| `broadcast-test.js` / `broadcasting-verification.js` | Broadcast → subscriber fan-out. |
+| `mode-system-test.js` | Mode CRUD + prompt compilation via the hub. |
+| `cross-client-prompt.js` | Prompt behavior across clients/sessions. |
+| `test-api-direct.js` | Raw hub REST API calls. |
+| `run-tests.js` | Runs the general test batch. |
 
-**No manual server management required!**
+## Discord
 
-### How It Works
+| Script | What it exercises |
+|--------|-------------------|
+| `discord-integration.test.js` | Full Discord bot integration (hub-store + harness layers). |
+| `discord-test-runner.js` | Orchestrates the Discord test run. |
+| `run-discord-tests.sh` | Shell entry point. |
+| `hub-ui-server.js` | A small helper hub/UI server for UI tests. |
 
-1. User runs: `dsh start --profile pwtest`
-2. Cordis loads plugins from `cordis.patch.yml`
-3. coord-core plugin starts hub server on port 4100
-4. Full API available immediately
+These need the **Discord bot running** against a real guild, plus a live hub.
 
-### Verify It's Working
+## UI (Playwright)
 
-```bash
-# Check hub is running
-curl http://127.0.0.1:4100/health
+`test-playwright-ui.js`, `playwright-integration.js`, `playwright-e2e-demo.js`,
+`playwright-demo.js` — drive the hub's HTML dashboard in a headless browser and write screenshots
+to [`screenshots/`](screenshots/). (The `dsh-plugin-creator` skill covers isolated
+`dsh web` Playwright verification for plugin work.)
 
-# Expected: {"status":"ok","port":4100,"sessions":2,"modes":8}
-```
+## Auto-start / demos
 
-## Testing Different Profiles
+`demo-auto-start.js`, `auto-start-demo.js`, `verify-auto-start.sh`, `verify-plugins.sh` —
+demonstrate and check the plugin autostart path (see
+[`../docs/BOOTING.md`](../docs/BOOTING.md)).
 
-Use environment variables to test without touching main DSH:
+## Test-only env vars
 
-```bash
-# Main DSH (port 3080) - never disturbed
-DSH_PORT=3080 node demo-auto-start.js
+The scripts accept their own knobs (`DSH_HUB_PORT`/`DSH_HUB_TOKEN` legacy aliases,
+`DSH_PROFILE`, `DSH_PORT`, `DSH_BASE`, `DSH_DEADLINE_MS`, `PROBE_TIMEOUT_MS`,
+`SCREENSHOT_DIR`, `TARGET_SESSION`, etc.). Full list with defaults:
+[`../docs/ENV.md`](../docs/ENV.md#test-only-variables).
 
-# pwtest profile (port 3083)
-DSH_PORT=3083 DSH_PROFILE=pwtest node demo-auto-start.js
+## Output / artifacts
 
-# Fresh profile from scratch (port 3090)
-DSH_PORT=3090 DSH_HUB_PORT=4101 node demo-auto-start.js
-```
-
-## Environment Variables
-
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `DSH_HUB_PORT` | 4100 | Hub server port |
-| `DSH_PORT` | 3080 | DSH web UI port |
-| `DSH_WEB_PORT` | - | Alternative to DSH_PORT |
-| `DSH_PROFILE` | pwtest | Profile name |
-| `DSH_HUB_TOKEN` | dev-token | API auth token |
-
-## What Tests Verify
-
-### ✅ Core Functionality (8/9 components)
-
-1. **Hub Server** - REST API on configured port
-2. **Session Store** - Session tracking
-3. **Broadcast System** - Pub/sub messaging
-4. **Mode Registry** - Run-modes CRUD
-5. **Prompt Compiler** - Layer compilation
-6. **Skill Index** - Markdown tracking
-7. **Wake Policies** - 5 policy types
-8. **Lease Manager** - Resource locking
-
-9. ⏳ channel-ui (deferred)
-
-## Test Files
-
-- `verify-plugins.sh` - Quick verification script
-- `demo-auto-start.js` - Auto-start demonstration
-- `playwright-integration.js` - Full integration demo with browser
-- `auto-start-demo.js` - Detailed auto-start explanation
-- `test-config.js` - Environment configuration
-- `run-tests.js` - Full test suite
+- [`screenshots/`](screenshots/) — UI captures.
+- [`reports/`](reports/) and [`results/`](results/) — structured test output.
+- `comprehensive-test-report.json`, `gui-visible-36.json` — sample reports.
+- `TEST-SUMMARY.md`, `TESTING-GUIDE.md`, `USAGE.md` — older prose write-ups (historical; prefer
+  the `docs/` set).
 
 ## Safety
 
-✅ Main DSH on port 3080 never killed/disturbed
-✅ Tests are non-destructive
-✅ Can test fresh profiles from scratch
-✅ All tests reversible
-
-## Running Tests
-
-```bash
-# Quick check
-./verify-plugins.sh
-
-# Full suite
-node run-tests.js
-
-# With different profile
-DSH_PORT=3083 node run-tests.js
-```
-
-All tests verify the hub server auto-starts correctly and plugins work end-to-end!
+Tests are non-destructive and run against isolated profiles/ports, so the main DSH instance is
+never disturbed.

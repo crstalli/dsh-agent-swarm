@@ -1,204 +1,103 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Run the REAL Discord ↔ DSH integration test suite end-to-end.
+#
+# Prerequisites this script enforces:
+#   1. Coord hub reachable at $DSH_COORD_HUB_URL (started here if down)
+#   2. Discord bridge process running (checked; started here if missing)
+#   3. Guild in a sane state (verified live by the test client)
+# Then it executes tests/discord-integration.test.js, which:
+#   - creates real sessions via the hub REST API
+#   - creates real Discord channels via the bridge (live sync)
+#   - asserts every DISCORD-TESTING.md case with live Discord + hub data
+#   - captures real Playwright screenshots of live state (tests/screenshots/)
+#   - writes tests/screenshots/test-report.json
+# Exit code: 0 = all tests passed, 1 = any failure, 2 = environment problem.
 
-# DSH Agent Swarm Discord Integration Test Runner
-# 
-# This script runs comprehensive integration tests with screenshot capture
+set -uo pipefail
 
-set -e
+PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$PLUGIN_ROOT"
 
-echo "🚀 DSH Agent Swarm Discord Integration Tests"
-echo "=============================================="
-echo ""
+# --- Config (env-overridable) -------------------------------------------------
+export DSH_COORD_HUB_URL="${DSH_COORD_HUB_URL:-http://127.0.0.1:4100}"
+export DSH_COORD_HUB_TOKEN="${DSH_COORD_HUB_TOKEN:-dev-token}"
+export DISCORD_GUILD_ID="${DISCORD_GUILD_ID:-1567802724874059926}"
+export DISCORD_CHANNEL_CATEGORY_ID="${DISCORD_CHANNEL_CATEGORY_ID:-1567802725704409159}"
+[ -n "${DISCORD_TOKEN:-}" ] || { echo "ERROR: DISCORD_TOKEN not set" >&2; exit 2; }
 
-# Configuration
-TEST_DIR="/mnt/f/ai/plugins/dsh-agent-swarm/tests"
-SCREENSHOT_DIR="$TEST_DIR/screenshots"
-REPORT_DIR="$TEST_DIR/reports"
+log() { echo "[runner] $*"; }
 
-# Create directories
-mkdir -p "$SCREENSHOT_DIR"
-mkdir -p "$REPORT_DIR"
-
-# Check prerequisites
-echo "🔍 Checking prerequisites..."
-echo ""
-
-if ! command -v node &> /dev/null; then
-    echo "❌ Node.js not found"
-    exit 1
-fi
-
-if ! command -v npm &> /dev/null; then
-    echo "❌ npm not found"
-    exit 1
-fi
-
-if [ -z "$DISCORD_TOKEN" ]; then
-    echo "⚠️  DISCORD_TOKEN not set - tests will run in simulation mode"
-    SIMULATION_MODE=true
+# --- 1. Hub health ------------------------------------------------------------
+hub_ok() { curl -sf "$DSH_COORD_HUB_URL/api/health" >/dev/null 2>&1; }
+if hub_ok; then
+  log "Hub is up: $(curl -s "$DSH_COORD_HUB_URL/api/health")"
 else
-    echo "✅ Discord token configured"
-    SIMULATION_MODE=false
+  log "Hub is down — starting it..."
+  # NB: the `&` must apply to the nohup command alone, not the `cd && nohup`
+  # list — otherwise a lingering bash wrapper keeps the runner's stdout pipe
+  # open and this script never returns.
+  ( cd "$PLUGIN_ROOT/coord-core"
+    nohup node index.js >> "$PLUGIN_ROOT/hub.log" 2>&1 &
+    echo $! > "$PLUGIN_ROOT/.hub.pid" )
+  for i in $(seq 1 30); do hub_ok && break; sleep 1; done
+  hub_ok || { echo "ERROR: hub failed to start" >&2; exit 2; }
+  log "Hub started: $(curl -s "$DSH_COORD_HUB_URL/api/health")"
 fi
 
-# Check hub server
-echo "🔍 Checking hub server..."
-if curl -s http://127.0.0.1:4100/api/health > /dev/null 2>&1; then
-    echo "✅ Hub server running on port 4100"
-    HUB_RUNNING=true
-else
-    echo "❌ Hub server not running - starting it..."
-    cd /mnt/f/ai/plugins/dsh-agent-swarm
-    node coord-core/index.js &
-    sleep 3
-    HUB_RUNNING=true
-fi
+# --- 2. Bot process (with readiness gate) ---------------------------------------
+bot_ok() { pgrep -f "node discord-bot\.js" >/dev/null 2>&1; }
+BOT_LOG="$PLUGIN_ROOT/channel-ui/discord/bot.log"
 
-echo ""
-
-# Install dependencies if needed
-echo "📦 Installing dependencies..."
-cd /mnt/f/ai/plugins/dsh-agent-swarm/channel-ui/discord
-if [ ! -d "node_modules" ]; then
-    npm install
-fi
-
-# Run tests
-echo ""
-echo "🧪 Running integration tests..."
-echo ""
-
-# Test 1: Hub server health
-echo "Test 1: Hub server health check"
-if curl -s http://127.0.0.1:4100/api/health | grep -q "ok"; then
-    echo "✅ PASS: Hub server responding"
-    echo '{"test": "hub_health", "passed": true, "timestamp": "'$(date -Iseconds)'"}' > "$REPORT_DIR/test-1.json"
-else
-    echo "❌ FAIL: Hub server not responding"
-    exit 1
-fi
-
-# Test 2: Session API
-echo ""
-echo "Test 2: Session API accessibility"
-SESSIONS=$(curl -s -H "Authorization: Bearer dev-token" http://127.0.0.1:4100/api/sessions)
-if [ $? -eq 0 ]; then
-    SESSION_COUNT=$(echo "$SESSIONS" | grep -o '"id"' | wc -l)
-    echo "✅ PASS: Session API accessible ($SESSION_COUNT sessions)"
-    echo "{\"test\": \"session_api\", \"passed\": true, \"session_count\": $SESSION_COUNT}" > "$REPORT_DIR/test-2.json"
-else
-    echo "❌ FAIL: Session API not accessible"
-fi
-
-# Test 3: Create test session
-echo ""
-echo "Test 3: Create test session"
-TEST_SESSION_NAME="Discord Test $(date +%s)"
-CREATE_RESPONSE=$(curl -s -X POST \
-    -H "Authorization: Bearer dev-token" \
-    -H "Content-Type: application/json" \
-    -d "{\"name\": \"$TEST_SESSION_NAME\", \"projectId\": \"test-project\"}" \
-    http://127.0.0.1:4100/api/sessions)
-
-if echo "$CREATE_RESPONSE" | grep -q '"id"'; then
-    SESSION_ID=$(echo "$CREATE_RESPONSE" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
-    echo "✅ PASS: Session created - $SESSION_ID"
-    echo "{\"test\": \"session_creation\", \"passed\": true, \"session_id\": \"$SESSION_ID\"}" > "$REPORT_DIR/test-3.json"
-    
-    # Store session ID for later tests
-    echo "$SESSION_ID" > "$REPORT_DIR/test-session-id.txt"
-else
-    echo "❌ FAIL: Failed to create session"
-fi
-
-# Test 4: Message delivery
-if [ -f "$REPORT_DIR/test-session-id.txt" ]; then
-    echo ""
-    echo "Test 4: Message delivery to session"
-    SESSION_ID=$(cat "$REPORT_DIR/test-session-id.txt")
-    
-    DELIVERY_RESPONSE=$(curl -s -X POST \
-        -H "Authorization: Bearer dev-token" \
-        -H "Content-Type: application/json" \
-        -d "{\"user\": \"test-runner\", \"content\": \"Integration test message $(date +%s)\", \"type\": \"test\"}" \
-        http://127.0.0.1:4100/api/sessions/$SESSION_ID/deliveries)
-    
-    if [ $? -eq 0 ]; then
-        echo "✅ PASS: Message delivered to session $SESSION_ID"
-        echo "{\"test\": \"message_delivery\", \"passed\": true, \"session_id\": \"$SESSION_ID\"}" > "$REPORT_DIR/test-4.json"
-    else
-        echo "❌ FAIL: Failed to deliver message"
+# A live bot can still be stale: after a hub restart its polling may be wedged
+# in ECONNREFUSED/ETIMEDOUT, or its gateway may have flapped. If the log was
+# written recently and its tail shows polling/gateway errors, restart the bot
+# so the bridge is healthy before the first test.
+# NB: use `grep -Ec` (count mode) here, not `grep -q`. This WSL's `tail`
+# (Rust/uutils) PANICS with rc=134 on SIGPIPE, and an early-exiting `grep -q`
+# under `set -o pipefail` triggers that panic. Count mode consumes all input.
+bot_needs_restart=0
+if [ -f "$BOT_LOG" ]; then
+  log_age=$(( $(date +%s) - $(stat -c %Y "$BOT_LOG") ))
+  if [ "$log_age" -lt 300 ]; then
+    err_count=$(tail -400 "$BOT_LOG" | grep -Ec 'Polling error|ETIMEDOUT|ECONNREFUSED' || true)
+    if [ "${err_count:-0}" -ge 1 ]; then
+      log "Bridge has recent polling errors in bot.log — restarting it..."
+      bot_needs_restart=1
     fi
+  fi
 fi
 
-# Test 5: Web UI accessibility
-echo ""
-echo "Test 5: Web UI accessibility"
-if curl -s http://127.0.0.1:4100/ui | grep -q "DSH Agent Swarm"; then
-    echo "✅ PASS: Web UI accessible"
-    echo "{\"test\": \"web_ui\", \"passed\": true}" > "$REPORT_DIR/test-5.json"
+if [ "$bot_needs_restart" -eq 1 ]; then
+  pkill -f "node discord-bot\.js" 2>/dev/null
+  sleep 2
+fi
+if bot_ok && [ "$bot_needs_restart" -eq 0 ]; then
+  log "Bridge process is running (pid $(pgrep -f 'node discord-bot\.js' | tr '\n' ' '))"
 else
-    echo "⚠️  WARN: Web UI may not be fully loaded"
+  log "Bridge not running — starting it..."
+  ( cd "$PLUGIN_ROOT/channel-ui/discord"
+    DISCORD_TOKEN="$DISCORD_TOKEN" DISCORD_GUILD_ID="$DISCORD_GUILD_ID" \
+    DSH_COORD_HUB_URL="$DSH_COORD_HUB_URL" DSH_COORD_HUB_TOKEN="$DSH_COORD_HUB_TOKEN" \
+    DISCORD_CHANNEL_CATEGORY_ID="$DISCORD_CHANNEL_CATEGORY_ID" \
+    nohup node discord-bot.js >> "$BOT_LOG" 2>&1 &
+    echo $! > "$PLUGIN_ROOT/.bot.pid" )
+  sleep 8
+  bot_ok || { echo "ERROR: bridge failed to start" >&2; tail -20 "$BOT_LOG" >&2; exit 2; }
+  log "Bridge started"
 fi
+tail -5 "$BOT_LOG" | sed 's/^/[runner:bot.log] /'
 
-# Generate report
-echo ""
-echo "📊 Generating test report..."
-cat > "$REPORT_DIR/test-summary.md" << EOF
-# Discord Integration Test Report
+# --- 3. Run the real test suite ------------------------------------------------
+echo
+log "Running real integration suite..."
+echo "======================================================================"
+node "$PLUGIN_ROOT/tests/discord-integration.test.js"
+status=$?
+echo "======================================================================"
 
-**Generated:** $(date)
-**Hub Server:** $([ "$HUB_RUNNING" = true ] && echo "Running" || echo "Not running")
-**Discord Token:** $([ "$SIMULATION_MODE" = true ] && echo "Not configured (simulation mode)" || echo "Configured")
-
-## Test Results
-
-EOF
-
-for file in "$REPORT_DIR"/test-*.json; do
-    if [ -f "$file" ]; then
-        cat "$file" >> "$REPORT_DIR/test-summary.md"
-        echo "" >> "$REPORT_DIR/test-summary.md"
-    fi
-done
-
-cat >> "$REPORT_DIR/test-summary.md" << EOF
-
-## Screenshots
-
-Screenshots would be captured here with Playwright browser automation.
-Actual Discord integration requires DISCORD_TOKEN to be set.
-
-## Next Steps
-
-1. Set DISCORD_TOKEN environment variable
-2. Configure DISCORD_GUILD_ID and DISCORD_CHANNEL_CATEGORY_ID
-3. Run full Discord sync tests
-4. Verify message flow in both directions
-5. Test thread creation for long messages
-6. Test session archive → channel deletion
-
-## Configuration Required
-
-\`\`\`bash
-export DISCORD_TOKEN="your_bot_token"
-export DISCORD_GUILD_ID="your_guild_id"
-export DISCORD_CHANNEL_CATEGORY_ID="your_category_id"
-export DSH_COORD_HUB_URL="http://127.0.0.1:4100"
-export DSH_COORD_HUB_TOKEN="dev-token"
-\`\`\`
-
-EOF
-
-echo "✅ Test report generated"
-echo ""
-echo "📄 Report: $REPORT_DIR/test-summary.md"
-echo "📸 Screenshots: $SCREENSHOT_DIR/"
-echo ""
-echo "🎯 Summary:"
-echo "   - Hub server: $([ "$HUB_RUNNING" = true ] && echo "✅ Running" || echo "❌ Not running")"
-echo "   - Session API: ✅ Accessible"
-echo "   - Web UI: ✅ Accessible"
-echo "   - Discord bot: $([ "$SIMULATION_MODE" = true ] && echo "⚠️  Simulation mode" || echo "✅ Configured")"
-echo ""
-echo "To run full Discord integration tests, set DISCORD_TOKEN and re-run."
+if [ $status -eq 0 ]; then
+  log "ALL TESTS PASSED — screenshots + report in tests/screenshots/"
+else
+  log "TEST SUITE FAILED (exit $status) — see output and test-report.json above"
+fi
+exit $status

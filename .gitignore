@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Environment / secrets — never commit real tokens
+.env
+.env.*
+!.env.example
+
+# Runtime state (hub store + Discord bridge persistence)
+.dsh-coord-hub/
+data/
+modes/
+harness-state.json
+.harness-sync-paused
+*.pid
+
+# Logs
+*.log
+npm-debug.log*
+
+# Test artifacts (screenshots, probe output, generated results)
+tests/results/
+tests/screenshots/
+tests/probe-out.log
+
+# Probe / evidence artifacts
+probe-busy.txt
+hub-demo.out
+hubdb-demo/
+
+# OS / editor
+.DS_Store
+*.swp

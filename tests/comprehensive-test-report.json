@@ -1,0 +1,69 @@
+{
+  "timestamp": "2026-11-09T05:31:43.217Z",
+  "totalTests": 12,
+  "passed": 0,
+  "failed": 12,
+  "successRate": "0%",
+  "tests": [
+    {
+      "name": "Hub server auto-start verification",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Session store - create session",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Broadcasting - message delivery to multiple sessions",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Mode system - list available modes",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Mode system - create custom mode",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Mode system - set active mode for session",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Mode system - compare two modes",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "compilePrompt - core+mode+role+playbook layers",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Session store - list all sessions",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Environment variables - port configuration",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Multi-profile - pwtest profile on port 3083+",
+      "passed": false,
+      "error": "Request timeout"
+    },
+    {
+      "name": "Session lifecycle - archive session",
+      "passed": false,
+      "error": "Request timeout"
+    }
+  ]
+}

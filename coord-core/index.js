@@ -16,8 +16,10 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { URL } = require('url');
+const harnessBridge = require('./harness-bridge');
 
 module.exports.name = 'coord-core';
 module.exports.inject = [];
@@ -29,7 +31,41 @@ module.exports.apply = function(ctx, config) {
   // --- Configuration ---
   const HUB_PORT = parseInt(process.env.DSH_COORD_HUB_PORT) || 4100;
   const HUB_TOKEN = process.env.DSH_COORD_HUB_TOKEN || 'dev-token';
-  const HUB_DB_DIR = path.join(process.cwd(), '.dsh-coord-hub');
+
+  // Store location: an explicit DASH_HUB_DB_DIR wins; otherwise a stable
+  // per-user location (~/.dsh-hub/coord) instead of the launch CWD, so the
+  // hub state no longer drifts with the directory it was started from.
+  // If the default location is empty and a legacy CWD store exists, migrate
+  // it once (logged).
+  const resolveHubDbDir = () => {
+    const explicit = process.env.DASH_HUB_DB_DIR;
+    if (explicit) return path.resolve(explicit);
+    const homeDir = path.join(os.homedir(), '.dsh-hub', 'coord');
+    const legacy = path.join(process.cwd(), '.dsh-coord-hub');
+    try {
+      const legacyFiles = fs.existsSync(legacy) ? fs.readdirSync(legacy) : [];
+      const homeFiles = fs.existsSync(homeDir) ? fs.readdirSync(homeDir) : [];
+      if (legacyFiles.length > 0 && homeFiles.length === 0) {
+        fs.mkdirSync(path.dirname(homeDir), { recursive: true });
+        try {
+          fs.renameSync(legacy, homeDir);
+        } catch (err) {
+          if (err.code === 'EXDEV') {
+            // Cross-device (e.g. /mnt/f → /home): copy, then remove the source.
+            fs.cpSync(legacy, homeDir, { recursive: true });
+            fs.rmSync(legacy, { recursive: true, force: true });
+          } else {
+            throw err;
+          }
+        }
+        logger.info(`📦 migrated legacy hub store ${legacy} → ${homeDir}`);
+      }
+    } catch (err) {
+      logger.warn(`⚠️ hub store migration failed (${err.message}); continuing with ${homeDir}`);
+    }
+    return homeDir;
+  };
+  const HUB_DB_DIR = resolveHubDbDir();
 
   // Ensure DB directory exists
   if (!fs.existsSync(HUB_DB_DIR)) {
@@ -59,17 +95,124 @@ module.exports.apply = function(ctx, config) {
   store.broadcasts = store.readFile('broadcasts');
   store.subscriptions = store.readFile('subscriptions');
   store.deliveries = store.readFile('deliveries');
+  store.deliveriesAcked = store.readFile('deliveriesAcked');
   store.modes = store.readFile('modes');
   store.leases = store.readFile('leases');
   store.state = store.readFile('state');
   store.watcherQueue = store.readFile('watcherQueue');
+  store.projects = store.readFile('projects');
 
   // Helper to save all stores
   const saveAll = () => {
-    ['sessions', 'broadcasts', 'subscriptions', 'deliveries', 'modes', 'leases', 'state', 'watcherQueue'].forEach(name => {
+    ['sessions', 'broadcasts', 'subscriptions', 'deliveries', 'deliveriesAcked', 'modes', 'leases', 'state', 'watcherQueue', 'projects'].forEach(name => {
       store.writeFile(name, store[name]);
     });
   };
+
+  // --- Queue semantics (two-queue model) ---------------------------------
+  // store.deliveries      → LIVE queue: unacked (pending) rows only.
+  // store.deliveriesAcked → ARCHIVE: acked/expired rows, newest first,
+  //                         capped + TTL. Keeping them in separate queues
+  //                         means the live queue depth IS the unacked count,
+  //                         and the archive preserves what was acked.
+  const ACKED_CAP = parseInt(process.env.DASH_HUB_ACKED_CAP || '500', 10);
+  const ACKED_TTL_MS = (parseFloat(process.env.DASH_HUB_ACKED_TTL_H || '168') || 168) * 3600000;
+
+  const pruneAcked = () => {
+    const now = Date.now();
+    const ts = (row) => new Date(row.acked_at || row.expired_at || row.created_at || 0).getTime();
+    while (
+      store.deliveriesAcked.length > ACKED_CAP ||
+      (store.deliveriesAcked.length > 0 && now - ts(store.deliveriesAcked[store.deliveriesAcked.length - 1]) > ACKED_TTL_MS)
+    ) {
+      store.deliveriesAcked.pop();
+    }
+  };
+
+  const archiveDelivery = (row, status) => {
+    const archived = {
+      ...row,
+      status,
+      [status === 'acknowledged' ? 'acked_at' : 'expired_at']: new Date().toISOString()
+    };
+    store.deliveriesAcked.unshift(archived);
+    pruneAcked();
+    return archived;
+  };
+
+  // Pop a pending delivery out of the live queue into the acked archive.
+  store.ackDelivery = (did, by) => {
+    const idx = store.deliveries.findIndex(d => d.id === did);
+    if (idx === -1) return null;
+    const [row] = store.deliveries.splice(idx, 1);
+    const archived = archiveDelivery(row, 'acknowledged');
+    archived.acked_by = by || null;
+    saveAll();
+    return archived;
+  };
+
+  // Move a pending delivery to the archive as expired (unserviceable).
+  store.expireDelivery = (did, reason) => {
+    const idx = store.deliveries.findIndex(d => d.id === did);
+    if (idx === -1) return null;
+    const [row] = store.deliveries.splice(idx, 1);
+    const archived = archiveDelivery(row, 'expired');
+    archived.expired_reason = reason || null;
+    saveAll();
+    return archived;
+  };
+
+  // Publish a message to a topic: create a broadcast row and fan out one
+  // pending delivery per subscriber (broadcast_name match or '*'). A topic
+  // named like a session apiId (session-<uuid>) also targets that session
+  // directly — every session has its own topic; no subscription record is
+  // required to message a session.
+  const publishTopic = (name, body) => {
+    const broadcast = {
+      id: store.generateId(),
+      project_id: body.project_id || 'default',
+      name,
+      summary: body.summary || '',
+      payload_ref: body.payload_ref || null,
+      publisher: body.publisher || null,
+      created_at: new Date().toISOString()
+    };
+    store.broadcasts.push(broadcast);
+    const targets = new Set();
+    store.subscriptions.forEach(sub => {
+      if (sub.broadcast_name === name || sub.broadcast_name === '*' || sub.topic === name || sub.topic === '*') {
+        targets.add(sub.subscriber_id);
+      }
+    });
+    if (typeof name === 'string' && name.startsWith('session-')) targets.add(name);
+    const deliveries = [];
+    targets.forEach(subscriberId => {
+      const sub = store.subscriptions.find(
+        s => s.subscriber_id === subscriberId && (s.broadcast_name === name || s.broadcast_name === '*')
+      );
+      const d = {
+        id: store.generateId(),
+        broadcast_id: broadcast.id,
+        subscriber_id: subscriberId,
+        status: 'pending',
+        wake_policy: (sub && sub.wake_policy) || 'immediate',
+        deliver_at: new Date().toISOString(),
+        retry_count: 0,
+        created_at: new Date().toISOString()
+      };
+      store.deliveries.push(d);
+      deliveries.push(d);
+    });
+    saveAll();
+    logger.info(`📨 topic "${name}" published → ${deliveries.length} delivery(ies)`);
+    return { broadcast, deliveries };
+  };
+
+  // --- Harness bridge (live dsh gateway → /api/harness/*) ---
+  // Supervises an isolated-profile `dsh` server and mirrors ALL DSH sessions
+  // (not just hub-store ones) into the hub API for the Discord bot. The
+  // bridge gets store + saveAll so its wake loop can drain the live queue.
+  harnessBridge.init({ baseDir: HUB_DB_DIR, logger, store, saveAll });
 
   // UI rendering helper
   const renderUI = (pathname, data) => {
@@ -263,7 +406,8 @@ module.exports.apply = function(ctx, config) {
 
   const server = http.createServer(async (req, res) => {
     const parsed = new URL(req.url, `http://127.0.0.1:${HUB_PORT}`);
-    const pathname = parsed.pathname;
+    // Accept both /api/* and bare paths (the Discord bridge and integration tests use /api/*)
+    const pathname = parsed.pathname.replace(/^\/api/, '');
     const method = req.method;
 
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -274,7 +418,7 @@ module.exports.apply = function(ctx, config) {
 
     // Health endpoint - no auth required
     if (pathname === '/health' && method === 'GET') {
-      sendJson(res, 200, { status: 'ok', port: HUB_PORT, sessions: store.sessions.length, modes: store.modes?.length || 0 });
+      sendJson(res, 200, { status: 'ok', port: HUB_PORT, sessions: store.sessions.length, modes: store.modes?.length || 0, harness: harnessBridge.status() });
       return;
     }
 
@@ -292,6 +436,10 @@ module.exports.apply = function(ctx, config) {
       return;
     }
 
+    // === HARNESS (live dsh gateway) ===
+    // Delegates all /harness/* routes to the bridge supervisor.
+    if (await harnessBridge.handle(req, res, { pathname, method, sendJson, parseBody })) return;
+
     // === SESSIONS ===
     if (pathname === '/sessions' && method === 'GET') {
       sendJson(res, 200, store.sessions);
@@ -300,10 +448,12 @@ module.exports.apply = function(ctx, config) {
 
     if (pathname === '/sessions' && method === 'POST') {
       const body = await parseBody(req);
+      const newId = store.generateId();
       const session = {
-        id: store.generateId(),
+        id: newId,
+        name: body.name || body.session_name || `session-${newId.slice(0, 8)}`,
         parent_id: body.parent_id || null,
-        project_id: body.project_id || 'default',
+        project_id: body.project_id || body.projectId || 'default',
         mode_id: body.mode_id || null,
         prompt_version: 0,
         status: 'created',
@@ -346,6 +496,79 @@ module.exports.apply = function(ctx, config) {
       store.sessions = store.sessions.filter(s => s.id !== sid);
       saveAll();
       sendJson(res, 200, { deleted: true });
+      return;
+    }
+
+    // Archive a session (Discord bridge removes its channel on status change)
+    const archiveMatch = pathname.match(/^\/sessions\/([^\/]+)\/archive$/);
+    if (archiveMatch && method === 'POST') {
+      const sid = archiveMatch[1];
+      const idx = store.sessions.findIndex(s => s.id === sid);
+      if (idx === -1) { sendJson(res, 404, { error: 'Session not found' }); return; }
+      store.sessions[idx].status = 'archived';
+      store.sessions[idx].updated_at = new Date().toISOString();
+      saveAll();
+      logger.info(`Session archived: ${sid}`);
+      sendJson(res, 200, store.sessions[idx]);
+      return;
+    }
+
+    // === PER-SESSION DELIVERIES (inbox/outbox used by the Discord bridge) ===
+    const sessionDeliveryMatch = pathname.match(/^\/sessions\/([^\/]+)\/deliveries$/);
+    if (sessionDeliveryMatch && method === 'POST') {
+      const sid = sessionDeliveryMatch[1];
+      if (!store.sessions.find(s => s.id === sid)) {
+        sendJson(res, 404, { error: 'Session not found' });
+        return;
+      }
+      const body = await parseBody(req);
+      // Idempotency: the Discord bridge retries posts when the hub is briefly
+      // unreachable, so don't create a duplicate delivery for the same
+      // Discord message.
+      if (body.discordMessageId) {
+        const existing = store.deliveries.find(
+          d => d.session_id === sid && d.discord_message_id === body.discordMessageId
+        );
+        if (existing) {
+          sendJson(res, 200, existing);
+          return;
+        }
+      }
+      const delivery = {
+        id: store.generateId(),
+        session_id: sid,
+        subscriber_id: sid,
+        broadcast_id: null,
+        type: body.type || 'message',
+        user: body.user || 'unknown',
+        content: body.content || '',
+        attachments: body.attachments || [],
+        metadata: body.metadata || null,
+        source: body.source || null,
+        discord_message_id: body.discordMessageId || null,
+        status: 'pending',
+        deliver_at: new Date().toISOString(),
+        retry_count: 0,
+        created_at: new Date().toISOString()
+      };
+      store.deliveries.push(delivery);
+      saveAll();
+      logger.info(`Delivery created for session ${sid}: ${delivery.id}`);
+      sendJson(res, 201, delivery);
+      return;
+    }
+
+    if (sessionDeliveryMatch && method === 'GET') {
+      const sid = sessionDeliveryMatch[1];
+      const since = parsed.searchParams.get('since');
+      let deliveries = store.deliveries.filter(d => d.session_id === sid);
+      if (since) {
+        const sinceMs = parseInt(since, 10);
+        if (!Number.isNaN(sinceMs)) {
+          deliveries = deliveries.filter(d => new Date(d.created_at).getTime() >= sinceMs);
+        }
+      }
+      sendJson(res, 200, deliveries);
       return;
     }
 
@@ -443,40 +666,45 @@ module.exports.apply = function(ctx, config) {
       return;
     }
 
-    // === BROADCASTS ===
+    // === BROADCASTS / TOPICS ===
+    // Publishing to a broadcast or a topic creates a broadcast row and fans
+    // out one pending delivery per subscriber into the LIVE queue.
     if (pathname === '/broadcasts' && method === 'POST') {
       const body = await parseBody(req);
-      const broadcast = {
-        id: store.generateId(),
-        project_id: body.project_id || 'default',
-        name: body.name || `broadcast-${store.generateId().slice(0, 6)}`,
-        summary: body.summary || '',
-        payload_ref: body.payload_ref || null,
-        created_at: new Date().toISOString()
-      };
-      store.broadcasts.push(broadcast);
-      saveAll();
-
-      // Create pending deliveries for all subscriptions matching this broadcast name
-      if (broadcast.name) {
-        store.subscriptions.forEach(sub => {
-          if (sub.broadcast_name === broadcast.name || sub.broadcast_name === '*') {
-            store.deliveries.push({
-              id: store.generateId(),
-              broadcast_id: broadcast.id,
-              subscriber_id: sub.subscriber_id,
-              status: 'pending',
-              wake_policy: sub.wake_policy || 'immediate',
-              deliver_at: new Date().toISOString(),
-              retry_count: 0,
-              created_at: new Date().toISOString()
-            });
-          }
-        });
-        saveAll();
-      }
-
+      const name = body.name || `broadcast-${store.generateId().slice(0, 6)}`;
+      const { broadcast, deliveries } = publishTopic(name, body);
+      broadcast.deliveries = deliveries.length;
       sendJson(res, 201, broadcast);
+      return;
+    }
+
+    // Topic messages: same as /broadcasts with the topic name in the path.
+    // Any client can publish to any topic (multi-publisher per topic).
+    const topicMsgMatch = pathname.match(/^\/topics\/([^\/]+)\/messages$/);
+    if (topicMsgMatch && method === 'POST') {
+      const body = await parseBody(req);
+      const { broadcast, deliveries } = publishTopic(decodeURIComponent(topicMsgMatch[1]), body);
+      broadcast.deliveries = deliveries.length;
+      sendJson(res, 201, broadcast);
+      return;
+    }
+
+    // Topic stats: unacked (live) depth, archived count, subscribers.
+    const topicStatsMatch = pathname.match(/^\/topics\/([^\/]+)$/);
+    if (topicStatsMatch && method === 'GET') {
+      const name = decodeURIComponent(topicStatsMatch[1]);
+      const nameOf = d => {
+        const b = d.broadcast_id ? store.broadcasts.find(x => x.id === d.broadcast_id) : null;
+        return b ? b.name : null;
+      };
+      sendJson(res, 200, {
+        topic: name,
+        pending: store.deliveries.filter(d => nameOf(d) === name).length,
+        acked: store.deliveriesAcked.filter(d => nameOf(d) === name).length,
+        subscribers: store.subscriptions
+          .filter(s => s.broadcast_name === name || s.topic === name)
+          .map(s => s.subscriber_id)
+      });
       return;
     }
 
@@ -485,15 +713,22 @@ module.exports.apply = function(ctx, config) {
       return;
     }
 
-    // Get deliveries for a session's inbox
+    // Get the session's receive queue (LIVE = unacked only, oldest first).
+    // Only topic/broadcast messages count as inbound; ?acked=1 returns the
+    // subscriber's archived (acked/expired) rows instead, newest first.
     const inboxMatch = pathname.match(/^\/sessions\/([^\/]+)\/inbox$/);
     if (inboxMatch && method === 'GET') {
       const sid = inboxMatch[1];
-      const deliveries = store.deliveries.filter(d => {
-        const sub = store.subscriptions.find(s => s.subscriber_id === sid && d.broadcast_id);
-        return sub;
-      });
-      sendJson(res, 200, deliveries);
+      const params = new URL(req.url, 'http://127.0.0.1').searchParams;
+      if (params.get('acked') === '1') {
+        sendJson(res, 200, store.deliveriesAcked.filter(d => d.subscriber_id === sid).slice(0, 200));
+        return;
+      }
+      const inbox = store.deliveries
+        .filter(d => d.subscriber_id === sid && d.broadcast_id)
+        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+        .slice(0, 200);
+      sendJson(res, 200, inbox);
       return;
     }
 
@@ -537,12 +772,19 @@ module.exports.apply = function(ctx, config) {
     }
 
     // === SUBSCRIPTIONS ===
+    // Subscribe a session to a topic (multi-subscriber fan-out). `topic` is
+    // an alias for `broadcast_name`.
     if (pathname === '/subscriptions' && method === 'POST') {
       const body = await parseBody(req);
+      const name = body.broadcast_name || body.topic;
+      if (!body.subscriber_id || !name) {
+        sendJson(res, 400, { error: 'subscriber_id and broadcast_name (or topic) are required' });
+        return;
+      }
       const sub = {
         id: store.generateId(),
         subscriber_id: body.subscriber_id,
-        broadcast_name: body.broadcast_name,
+        broadcast_name: name,
         wake_policy: body.wake_policy || 'immediate',
         created_at: new Date().toISOString()
       };
@@ -552,22 +794,116 @@ module.exports.apply = function(ctx, config) {
       return;
     }
 
+    if (pathname === '/subscriptions' && method === 'GET') {
+      sendJson(res, 200, store.subscriptions);
+      return;
+    }
+
+    // === PROJECTS ===
+    // Lightweight registry for grouping sessions / modes / broadcasts.
+    if (pathname === '/projects' && method === 'GET') {
+      sendJson(res, 200, store.projects);
+      return;
+    }
+
+    if (pathname === '/projects' && method === 'POST') {
+      const body = await parseBody(req);
+      if (!body.name) {
+        sendJson(res, 400, { error: 'name is required' });
+        return;
+      }
+      const project = {
+        id: store.generateId(),
+        name: body.name,
+        description: body.description || '',
+        created_at: new Date().toISOString()
+      };
+      store.projects.push(project);
+      saveAll();
+      sendJson(res, 201, project);
+      return;
+    }
+
     // === DELIVERIES ===
+    // The live queue holds pending (unacked) rows only; ?acked=1 returns
+    // the acked archive instead.
     if (pathname === '/deliveries' && method === 'GET') {
+      const params = new URL(req.url, 'http://127.0.0.1').searchParams;
+      if (params.get('acked') === '1') {
+        // ?status=dead-lettered (or 'expired'/'acked') filters the archive.
+        const status = params.get('status');
+        sendJson(res, 200, status
+          ? store.deliveriesAcked.filter(r => r.status === status)
+          : store.deliveriesAcked);
+        return;
+      }
       sendJson(res, 200, store.deliveries);
       return;
     }
 
-    // Ack delivery
+    // Acknowledge a delivery: POP it out of the live queue into the acked
+    // archive (with acked_at). The live queue depth is the true unacked
+    // count; the archive preserves what was acked.
     const ackMatch = pathname.match(/^\/deliveries\/([^\/]+)\/ack$/);
     if (ackMatch && method === 'POST') {
       const did = ackMatch[1];
+      const archived = store.ackDelivery(did);
+      if (!archived) {
+        sendJson(res, 404, { error: 'Delivery not found in the live queue (already acked or expired — see ?acked=1)' });
+        return;
+      }
+      sendJson(res, 200, archived);
+      return;
+    }
+
+    // Status/claim updates on a live-queue delivery (resource-mgr wake flow).
+    // Terminal transitions delegate to the archive path so the live queue
+    // depth stays the true unacked count.
+    const deliveryPutMatch = pathname.match(/^\/deliveries\/([^\/]+)$/);
+    if (deliveryPutMatch && method === 'PUT') {
+      const did = deliveryPutMatch[1];
+      const body = await parseBody(req);
+
+      if (body.status === 'acknowledged' || body.status === 'acked') {
+        const archived = store.ackDelivery(did, body.claimed_by || null);
+        if (!archived) {
+          sendJson(res, 404, { error: 'Delivery not found in the live queue (already acked or expired — see ?acked=1)' });
+          return;
+        }
+        sendJson(res, 200, archived);
+        return;
+      }
+
+      if (body.status === 'dead-lettered' || body.status === 'expired') {
+        const archived = store.expireDelivery(did, body.reason || null);
+        if (!archived) {
+          sendJson(res, 404, { error: 'Delivery not found in the live queue (already acked or expired — see ?acked=1)' });
+          return;
+        }
+        if (body.status === 'dead-lettered') {
+          archived.status = 'dead-lettered';
+          archived.dead_letter_reason = body.reason || null;
+          archived.dead_lettered_at = new Date().toISOString();
+          if (body.retry_count !== undefined) archived.retry_count = body.retry_count;
+          saveAll();
+        }
+        sendJson(res, 200, archived);
+        return;
+      }
+
       const idx = store.deliveries.findIndex(d => d.id === did);
-      if (idx === -1) { sendJson(res, 404, { error: 'Delivery not found' }); return; }
-      store.deliveries[idx].status = 'acknowledged';
-      store.deliveries[idx].claimed_at = new Date().toISOString();
+      if (idx === -1) {
+        sendJson(res, 404, { error: 'Delivery not found in the live queue (already acked or expired — see ?acked=1)' });
+        return;
+      }
+      const row = store.deliveries[idx];
+      if (body.status) row.status = body.status;
+      if (body.claimed_by) row.claimed_by = body.claimed_by;
+      if (body.note !== undefined) row.note = body.note;
+      if (body.retry_count !== undefined) row.retry_count = body.retry_count;
+      row.updated_at = new Date().toISOString();
       saveAll();
-      sendJson(res, 200, store.deliveries[idx]);
+      sendJson(res, 200, row);
       return;
     }
 
@@ -645,20 +981,42 @@ module.exports.apply = function(ctx, config) {
       return { session_id: sid, key, value, version: (store.state.find(s => s.session_id === sid && s.key === key)?.version || 1) };
     },
 
-    // Broadcast operations
+    // Broadcast / topic operations
     createBroadcast: (params) => {
-      const broadcast = {
-        id: store.generateId(),
-        project_id: params.project_id || 'default',
-        name: params.name || `broadcast-${store.generateId().slice(0, 6)}`,
-        summary: params.summary || '',
-        payload_ref: params.payload_ref || null,
-        created_at: new Date().toISOString()
-      };
-      store.broadcasts.push(broadcast);
-      saveAll();
+      const { broadcast, deliveries } = publishTopic(
+        params.name || `broadcast-${store.generateId().slice(0, 6)}`,
+        params || {}
+      );
+      broadcast.deliveries = deliveries.length;
       return broadcast;
     },
+
+    publish: (topic, params) => {
+      const { broadcast, deliveries } = publishTopic(topic, params || {});
+      return { broadcast, deliveryIds: deliveries.map(d => d.id) };
+    },
+
+    getTopic: (name) => {
+      const nameOf = d => {
+        const b = d.broadcast_id ? store.broadcasts.find(x => x.id === d.broadcast_id) : null;
+        return b ? b.name : null;
+      };
+      return {
+        topic: name,
+        pending: store.deliveries.filter(d => nameOf(d) === name).length,
+        acked: store.deliveriesAcked.filter(d => nameOf(d) === name).length,
+        subscribers: store.subscriptions
+          .filter(s => s.broadcast_name === name || s.topic === name)
+          .map(s => s.subscriber_id)
+      };
+    },
+
+    getInbox: (subscriberId) =>
+      store.deliveries
+        .filter(d => d.subscriber_id === subscriberId && d.broadcast_id)
+        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at)),
+
+    ack: (deliveryId) => store.ackDelivery(deliveryId),
 
     getBroadcasts: () => [...store.broadcasts],
     subscribe: (subscriberId, broadcastName, wakePolicy) => {
@@ -708,3 +1066,16 @@ module.exports.apply = function(ctx, config) {
 
   logger.info('Coordination Core initialized');
 };
+
+// Standalone mode: `node coord-core/index.js` starts the hub server directly
+// (e.g. from start-hub.sh) without the DSH plugin loader.
+if (require.main === module) {
+  const standaloneCtx = {
+    get: (name) => (name === 'logger' ? console : null),
+    provide: () => {}
+  };
+  module.exports.apply(standaloneCtx, {
+    hubPort: process.env.DSH_COORD_HUB_PORT,
+    hubToken: process.env.DSH_COORD_HUB_TOKEN
+  });
+}

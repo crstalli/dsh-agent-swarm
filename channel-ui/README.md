@@ -1,44 +1,23 @@
-# DSH Agent Swarm - Channel UI
+# channel-ui — the channel layer
 
-Channel UI provides Discord-like interfaces for interacting with DSH sessions.
+`channel-ui/` holds the external-channel surface of the swarm: the piece that mirrors DSH
+sessions into a chat platform so people can watch and steer sessions without the DSH GUI.
 
-## Components
+Today there is exactly **one** implementation: the **Discord bot** in [`discord/`](discord/README.md).
 
-### PWA (Web App)
-Mobile-first web app served by hub server
-- Server = Project
-- Channel = Session  
-- Thread = Sub-session/task
+> **Not a PWA.** There is no web/PWA app in this component (an earlier draft of the docs
+> described one — that is obsolete). The hub's own HTML dashboard lives in
+> [`coord-core/`](../coord-core/README.md), not here.
 
-### Discord Bridge
-Optional Discord bot that mirrors DSH sessions to Discord channels
+## Layout
 
-## Architecture
+| Path | What it is |
+|------|------------|
+| [`discord/`](discord/README.md) | Standalone Discord bot (hub mirror + live-gateway mirror). |
 
-```
-DSH Hub Server (Port 4100)
-    │
-    ├── API Endpoints (/api/sessions, /api/broadcasts, etc.)
-    │
-    ├── Web UI (/ui)
-    │
-    └── Discord Bridge (discord-bot.js)
-            │
-            └── Discord API
-                    │
-                    ├── Channels ↔ Sessions
-                    ├── Messages ↔ Deliveries
-                    └── Threads ↔ Reasoning/Details
-```
+## How it fits
 
-## Mapping
-
-- **Server** = Project in DSH
-- **Channel** = Session (one-to-one mapping)
-- **Thread** = Sub-session or detailed output
-- **Messages** = Deliveries to sessions
-- **System messages** = Broadcast summaries
-
-## Setup
-
-See `discord/` subdirectory for Discord bridge setup.
+The Discord bot talks to the hub (port 4100) and the hub's `/harness/*` API, and drives a
+Discord guild. It is a **separate process and plugin** — it is not part of the top-level
+`cordis.patch.yml` (see [`../README.md`](../README.md#repository-layout) and
+[`../docs/BOOTING.md`](../docs/BOOTING.md)).
