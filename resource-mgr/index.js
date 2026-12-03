@@ -12,16 +12,20 @@
  * Install: dsh plugin --profile PWtest add "github:<org>/dsh-agent-swarm#<sha>"
  */
 
-const http = require('http');
+const name = 'resource-mgr';
+const inject = ['commands'];
 
-module.exports.name = 'resource-mgr';
-module.exports.inject = [];
-
-module.exports.apply = function(ctx, config) {
+function apply(ctx, config) {
   const logger = ctx.get('logger') || { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
   logger.info('Resource Manager starting...');
 
-  const command = ctx.get('command');
+  // The dsh-commands service (a CommandRuntime) is injected as `commands` so cordis
+  // defers this fiber until it is ready and exposes it on `ctx.commands` — the same
+  // pattern used by the official command plugins. We still fall back to ctx.get() and
+  // guard, so a host without the service degrades to a warning instead of crashing apply.
+  const commands = ctx.commands ?? ctx.get('commands');
+  // `agents` is an optional resume fallback for /wake; keep ctx.get() so a missing
+  // service degrades to the coordHub.createSession path instead of crashing.
   const agents = ctx.get('agents');
 
   // --- Configuration ---
@@ -230,48 +234,98 @@ module.exports.apply = function(ctx, config) {
   };
 
   // --- Resource Commands ---
-  if (command) {
-    // /resource checkout <resource> <session>
-    command('resource checkout <resource> <session> [ttl]')
-      .description('Checkout a lease')
-      .action(async ({ session }, resource, session_id, ttl) => {
-        const result = await checkoutLease(resource, session_id, parseInt(ttl) || DEFAULT_LEASE_TTL);
-        if (result && result.id) return `✅ Lease checked out: ${resource} → ${session_id}`;
-        return `❌ Failed: ${result.error || JSON.stringify(result)}`;
-      });
+  // Two slash commands: `/resource` (lease management) and `/wake` (session wake).
+  // Registered through the dsh-commands service; each handler parses `rawInput`
+  // into subcommands/args and returns { kind, text }.
 
-    // /resource checkin <resource> <session>
-    command('resource checkin <resource> <session>')
-      .description('Checkin a lease')
-      .action(async ({ session }, resource, session_id) => {
-        const result = await checkinLease(resource, session_id);
-        if (result && result.released) return `✅ Lease released: ${resource}`;
-        return `❌ Failed: ${result.error || 'Not found'}`;
-      });
+  const RESOURCE_HELP =
+    '/resource — manage resource leases\n' +
+    '  /resource list                                   List active leases\n' +
+    '  /resource checkout <resource> <session> [ttlMs]  Checkout a lease\n' +
+    '  /resource checkin <resource> <session>           Release a lease\n' +
+    '  /resource register <name> [maxSlots]             Register a resource\n' +
+    '  /resource help                                   This help\n\n' +
+    '/wake <sessionId> — wake a paused session and deliver its pending inbox';
 
-    // /resource list
-    command('resource list')
-      .description('List active leases')
-      .action(async () => {
-        const leases = await hubCall('GET', '/leases');
-        if (!leases || !Array.isArray(leases)) return 'No active leases.';
-        return leases.map(l => `- ${l.resource} held by ${l.holder_session_id} until ${l.expires_at}`).join('\n');
-      });
+  const ok = (text) => ({ kind: 'success', text });
+  const err = (text) => ({ kind: 'error', text });
 
-    // /wake <session>
-    command('wake <session>')
-      .description('Wake a session')
-      .action(async (_, session_id) => {
-        const result = await wakeSession(session_id);
-        return result.ok ? `✅ Session woken: ${result.delivered} deliveries processed` : `❌ ${result.error}`;
-      });
+  if (commands && typeof commands.register === 'function') {
+    const registerCommand = (definition) => {
+      try {
+        commands.register(definition);
+        logger.info(`Resource Manager: /${definition.name} command registered`);
+      } catch (e) {
+        // Duplicate registration (fiber reload) or a registry reject — degrade to a warning.
+        logger.warn(`Resource Manager: could not register /${definition.name} command: ${e.message}`);
+      }
+    };
 
-    // /resource register <name> <maxSlots>
-    command('resource register <name> [maxSlots]')
-      .description('Register a resource')
-      .action(async ({ session }, name, maxSlots) => {
-        return `✅ Resource '${name}' registered (max slots: ${maxSlots || 1}).`;
-      });
+    registerCommand({
+      name: 'resource',
+      description: 'Manage resource leases: list, checkout, checkin, register, help',
+      input: { hint: '[list|checkout <res> <session> [ttl]|checkin <res> <session>|register <name> [max]|help]' },
+      handler: async (invocation) => {
+        const raw = (invocation.rawInput || '').trim();
+        const tokens = raw.split(/\s+/).filter(Boolean);
+        const sub = (tokens[0] || 'list').toLowerCase();
+        const rest = tokens.slice(1);
+        try {
+          switch (sub) {
+            case 'list': {
+              const leases = await hubCall('GET', '/leases');
+              if (!leases || !Array.isArray(leases) || !leases.length) return ok('No active leases.');
+              return ok(leases.map(l => `- ${l.resource} held by ${l.holder_session_id} until ${l.expires_at}`).join('\n'));
+            }
+            case 'checkout': {
+              const [resource, session_id, ttl] = rest;
+              if (!resource || !session_id) return err('Usage: /resource checkout <resource> <session> [ttlMs]');
+              const result = await checkoutLease(resource, session_id, parseInt(ttl) || DEFAULT_LEASE_TTL);
+              if (result && result.id) return ok(`✅ Lease checked out: ${resource} → ${session_id}`);
+              return err(`Failed: ${result.error || JSON.stringify(result)}`);
+            }
+            case 'checkin': {
+              const [resource, session_id] = rest;
+              if (!resource || !session_id) return err('Usage: /resource checkin <resource> <session>');
+              const result = await checkinLease(resource, session_id);
+              if (result && result.released) return ok(`✅ Lease released: ${resource}`);
+              return err(`Failed: ${result.error || 'Not found'}`);
+            }
+            case 'register': {
+              const [resourceName, maxSlots] = rest;
+              if (!resourceName) return err('Usage: /resource register <name> [maxSlots]');
+              return ok(`✅ Resource '${resourceName}' registered (max slots: ${maxSlots || 1}).`);
+            }
+            case 'help':
+              return ok(RESOURCE_HELP);
+            default:
+              return ok(`Unknown /resource subcommand '${sub}'.\n\n${RESOURCE_HELP}`);
+          }
+        } catch (e) {
+          return err(`/resource ${sub} failed: ${e.message}`);
+        }
+      }
+    });
+
+    registerCommand({
+      name: 'wake',
+      description: 'Wake a paused session and deliver its pending inbox',
+      input: { hint: '<sessionId>' },
+      handler: async (invocation) => {
+        const sessionId = (invocation.rawInput || '').trim();
+        if (!sessionId) return err('Usage: /wake <sessionId>');
+        try {
+          const result = await wakeSession(sessionId);
+          if (!result.ok) return err(`❌ ${result.error || 'wake failed'}`);
+          if (result.message) return ok(result.message);
+          return ok(`✅ Session woken: ${result.delivered ?? 0} deliveries processed`);
+        } catch (e) {
+          return err(`/wake failed: ${e.message}`);
+        }
+      }
+    });
+  } else {
+    logger.warn('Resource Manager: "commands" service unavailable; /resource and /wake not registered');
   }
 
   // --- Cordis Services ---
@@ -291,18 +345,26 @@ module.exports.apply = function(ctx, config) {
   });
 
   // --- Lifecycle: start/stop watcher ---
-  ctx.on('session/start', async () => {
-    logger.info('Session started, starting wake watcher');
-    await startWakeWatcher();
-  });
-
-  ctx.on('session/end', async () => {
-    logger.info('Session ending, stopping wake watcher');
-    stopWakeWatcher();
-  });
-
-  // Start watcher on initialization
-  setTimeout(() => startWakeWatcher(), 1000);
+  ctx.effect(() => {
+    const startListener = ctx.on('session/start', async () => {
+      logger.info('Session started, starting wake watcher');
+      await startWakeWatcher();
+    });
+    const endListener = ctx.on('session/end', async () => {
+      logger.info('Session ending, stopping wake watcher');
+      stopWakeWatcher();
+    });
+    // Start the watcher shortly after initialization.
+    const startTimer = setTimeout(() => startWakeWatcher(), 1000);
+    return () => {
+      clearTimeout(startTimer);
+      stopWakeWatcher();
+      if (typeof startListener === 'function') { try { startListener(); } catch {} }
+      if (typeof endListener === 'function') { try { endListener(); } catch {} }
+    };
+  }, 'wake-lifecycle');
 
   logger.info('Resource Manager initialized');
-};
+}
+
+export { name, inject, apply };

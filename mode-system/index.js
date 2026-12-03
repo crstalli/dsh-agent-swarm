@@ -7,23 +7,28 @@
  * - Mode registry with CRUD via hub API
  * - Prompt-layer compilation (core + mode + role + playbook)
  * - Skill-markdowns index (card 07)
- * - Commands: /mode create, /mode list, /mode set, /mode diff, /mode rollback
+ * - Commands: /mode list, /mode create, /mode set, /mode show, /mode diff, /mode help
  *
  * Install: dsh plugin --profile PWtest add "github:<org>/dsh-agent-swarm#<sha>"
  */
 
-const fs = require('fs').promises;
-const path = require('path');
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
 
-module.exports.name = 'mode-system';
-module.exports.inject = [];
+const name = 'mode-system';
+const inject = ['commands'];
 
-module.exports.apply = function(ctx, config) {
+function apply(ctx, config) {
   const logger = ctx.get('logger') || { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
   logger.info('Mode System starting...');
 
-  // Get optional services
-  const command = ctx.get('command');
+  // The dsh-commands service (a CommandRuntime) is injected as `commands` so cordis
+  // defers this fiber until it is ready and exposes it on `ctx.commands` — the same
+  // pattern used by the official command plugins (dsh-command-goal, dsh-command-compact,
+  // dsh-command-feedback). We still fall back to ctx.get() and guard, so a host without
+  // the service degrades to a warning instead of crashing apply().
+  const commands = ctx.commands ?? ctx.get('commands');
 
   // --- Configuration ---
   const cfg = config || {};
@@ -107,83 +112,146 @@ module.exports.apply = function(ctx, config) {
     if (roleLayer) layers.push(roleLayer);
 
     const compiled = layers.join('\n\n---\n\n');
-    const hash = require('crypto').createHash('sha256').update(compiled).digest('hex');
+    const hash = createHash('sha256').update(compiled).digest('hex');
 
     return { compiled, layers, hash, mode, sessionId };
   };
 
   // --- Mode Commands ---
+  // One `/mode` command registered through the dsh-commands service. The handler
+  // parses `invocation.rawInput` into subcommands and returns { kind, text }.
+  // Wrapped in try/catch: on a cordis fiber reload (re-apply) a duplicate `register`
+  // throws, so we warn and keep the first registration live instead of crashing apply.
 
-  if (command) {
-    // /mode list
-    command('mode list')
-      .description('List available modes')
-      .action(async () => {
-        const modes = await listModes();
-        if (!modes || modes.error) return `Hub error: ${modes.error || JSON.stringify(modes)}`;
-        if (!modes.length) return 'No modes configured. Use `/mode create` to add one.';
-        return modes.map(m => `- **${m.name}** (v${m.version}) — ${m.description || 'No description'}`).join('\n');
+  const MODE_HELP =
+    '/mode — manage run-modes (prompt layers + mode registry)\n' +
+    '  /mode list                                             List configured modes\n' +
+    '  /mode create <name> [--base <b>] [--desc <d>] [--model <route>]   Create a mode\n' +
+    '  /mode set <name>                                        Compile + activate a mode for this session\n' +
+    '  /mode show <name>                                       Show one mode\n' +
+    '  /mode diff <a> <b>                                      Diff two modes\n' +
+    '  /mode help                                             This help';
+
+  if (commands && typeof commands.register === 'function') {
+    try {
+      commands.register({
+        name: 'mode',
+        description: 'Manage run-modes: list, create, set, show, diff, help',
+        input: { hint: '[list|create <name>|set <name>|show <name>|diff <a> <b>|help]' },
+        handler: async (invocation) => {
+          const ok = (text) => ({ kind: 'success', text });
+          const err = (text) => ({ kind: 'error', text });
+          const raw = (invocation.rawInput || '').trim();
+          const tokens = raw.split(/\s+/).filter(Boolean);
+          const sub = (tokens[0] || 'list').toLowerCase();
+          const rest = tokens.slice(1);
+          // Current session: `invocation.agent` is the live Agent; `.session.id` is its SessionId.
+          const sessionId =
+            invocation?.agent?.session?.id ??
+            invocation?.agent?.session?.sessionId ??
+            invocation?.agent?.sessionId;
+
+          try {
+            switch (sub) {
+              case 'list': {
+                const modes = await listModes();
+                if (!modes || modes.error) return err(`Hub error: ${modes.error || JSON.stringify(modes)}`);
+                if (!modes.length) return ok('No modes configured. Use `/mode create <name>` to add one.');
+                return ok(modes.map(m => `- **${m.name}** (v${m.version}) — ${m.description || 'No description'}`).join('\n'));
+              }
+              case 'create': {
+                const name = rest[0];
+                if (!name) return err('Usage: /mode create <name> [--base <b>] [--desc <d>] [--model <route>]');
+                const flags = {};
+                for (let i = 1; i < rest.length; i++) {
+                  if (!rest[i].startsWith('--')) continue;
+                  const key = rest[i].slice(2);
+                  const hasVal = rest[i + 1] && !rest[i + 1].startsWith('--');
+                  flags[key] = hasVal ? rest[i + 1] : 'true';
+                  if (hasVal) i++;
+                }
+                const mode = await saveMode({
+                  name,
+                  base_mode: flags.base || 'standard',
+                  description: flags.desc || `Mode: ${name}`,
+                  model_route: flags.model || null
+                });
+                if (!mode || mode.error) return err(`Failed: ${mode.error || JSON.stringify(mode)}`);
+
+                // Keep a local markdown file in sync with the hub DB row.
+                const modeFile = path.join(MODES_DIR, `${name}.md`);
+                const content = `---\nid: ${mode.id}\nname: ${name}\nbase_mode: ${mode.base_mode}\nversion: ${mode.version}\n---\n\n# ${name}\n\n${mode.description || ''}`;
+                await fs.writeFile(modeFile, content, 'utf8');
+
+                return ok(`✅ Mode '${name}' created (${mode.id}). File: ${modeFile}`);
+              }
+              case 'set': {
+                const name = rest[0];
+                if (!name) return err('Usage: /mode set <name>');
+                if (!sessionId) return err('No active session to bind this mode to.');
+                const modes = await listModes();
+                if (!modes || modes.error) return err(`Hub error: ${modes.error}`);
+                const mode = modes.find(m => m.name === name);
+                if (!mode) return err(`Mode '${name}' not found. Run /mode list to see available modes.`);
+
+                const compiled = await compilePrompt(sessionId, mode.id);
+                if (!compiled.compiled) return err(`Failed to compile prompt for mode '${name}'`);
+
+                // Record the compiled hash/version on the session (drives fork tracking).
+                const hub = ctx.get('coordHub');
+                if (hub && hub.updateState) {
+                  hub.updateState(sessionId, 'prompt_hash', compiled.hash);
+                  hub.updateState(sessionId, 'prompt_version', compiled.layers.length);
+                }
+
+                const tokenEstimate = Math.ceil(compiled.compiled.split(/\s+/).length / 1.3);
+                const lines = compiled.compiled.split('\n');
+                const preview = lines.slice(0, 12).join('\n') + (lines.length > 12 ? '\n…' : '');
+                return ok(`✅ Mode '${name}' activated for this session.\n~${tokenEstimate} tokens · ${compiled.layers.length} layers\n\nPreview:\n${preview}`);
+              }
+              case 'show': {
+                const name = rest[0];
+                if (!name) return err('Usage: /mode show <name>');
+                const modes = await listModes();
+                if (!modes || modes.error) return err(`Hub error: ${modes.error}`);
+                const mode = modes.find(m => m.name === name);
+                if (!mode) return err(`Mode '${name}' not found.`);
+                return ok(`**${mode.name}** (id \`${mode.id}\`, v${mode.version})\nbase_mode: ${mode.base_mode || '—'}\nmodel_route: ${mode.model_route || '—'}\n\n${mode.description || ''}`);
+              }
+              case 'diff': {
+                const [nameA, nameB] = rest;
+                if (!nameA || !nameB) return err('Usage: /mode diff <modeA> <modeB>');
+                const modes = await listModes();
+                if (!modes || modes.error) return err(`Hub error: ${modes.error}`);
+                const modeA = modes.find(m => m.name === nameA);
+                const modeB = modes.find(m => m.name === nameB);
+                if (!modeA) return err(`Mode '${nameA}' not found.`);
+                if (!modeB) return err(`Mode '${nameB}' not found.`);
+
+                const diff = [];
+                if (modeA.description !== modeB.description) diff.push(`  description: '${modeA.description}' → '${modeB.description}'`);
+                if (modeA.model_route !== modeB.model_route) diff.push(`  model_route: '${modeA.model_route}' → '${modeB.model_route}'`);
+                if (modeA.autonomy !== modeB.autonomy) diff.push(`  autonomy: ${modeA.autonomy} → ${modeB.autonomy}`);
+                if (modeA.context_budget !== modeB.context_budget) diff.push(`  context_budget: ${modeA.context_budget} → ${modeB.context_budget}`);
+                return ok(diff.length ? `Diff ${nameA} ↔ ${nameB}:\n${diff.join('\n')}` : `Modes '${nameA}' and '${nameB}' are identical.`);
+              }
+              case 'help':
+                return ok(MODE_HELP);
+              default:
+                return ok(`Unknown /mode subcommand '${sub}'.\n\n${MODE_HELP}`);
+            }
+          } catch (e) {
+            return err(`/mode ${sub} failed: ${e.message}`);
+          }
+        }
       });
-
-    // /mode create <name> --base <base>
-    command('mode create <name> [flags]')
-      .description('Create a new mode')
-      .option('--base <base>', 'Base mode (standard, dev, etc.)')
-      .option('--desc <desc>', 'Mode description')
-      .option('--model <route>', 'Model route')
-      .action(async ({ session, flags }, name) => {
-        const mode = await saveMode({
-          name,
-          base_mode: flags.base || 'standard',
-          description: flags.desc || `Mode: ${name}`,
-          model_route: flags.model || null
-        });
-        if (!mode || mode.error) return `Failed: ${mode.error || JSON.stringify(mode)}`;
-
-        // Also write local markdown file
-        const modeFile = path.join(MODES_DIR, `${name}.md`);
-        const content = `---\nid: ${mode.id}\nname: ${name}\nbase_mode: ${mode.base_mode}\nversion: ${mode.version}\n---\n\n# ${name}\n\n${mode.description || ''}`;
-        await fs.writeFile(modeFile, content, 'utf8');
-
-        return `✅ Mode '${name}' created (${mode.id}). File: ${modeFile}`;
-      });
-
-    // /mode set <name>
-    command('mode set <name>')
-      .description('Set current session to use a mode')
-      .action(async ({ session }, name) => {
-        const modes = await listModes();
-        if (!modes || modes.error) return `Hub error: ${modes.error}`;
-        const mode = modes.find(m => m.name === name);
-        if (!mode) return `Mode '${name}' not found. Run /mode list to see available modes.`;
-
-        // Compile prompt layers
-        const compiled = await compilePrompt(session.id, mode.id);
-        if (!compiled.compiled) return `Failed to compile prompt for mode '${name}'`;
-
-        const tokenEstimate = Math.ceil(compiled.compiled.split(/\s+/).length / 1.3);
-        return `✅ Mode '${name}' activated.\nCompiled prompt: ${tokenEstimate} tokens\nLayers: ${compiled.layers.length}\n---\n${compiled.compiled}`;
-      });
-
-    // /mode diff <modeA> <modeB>
-    command('mode diff <modeA> <modeB>')
-      .description('Diff two modes')
-      .action(async ({ session }, nameA, nameB) => {
-        const modes = await listModes();
-        if (!modes || modes.error) return `Hub error: ${modes.error}`;
-        const modeA = modes.find(m => m.name === nameA);
-        const modeB = modes.find(m => m.name === nameB);
-        if (!modeA) return `Mode '${nameA}' not found.`;
-        if (!modeB) return `Mode '${nameB}' not found.`;
-
-        const diff = [];
-        if (modeA.description !== modeB.description) diff.push(`  description: '${modeA.description}' → '${modeB.description}'`);
-        if (modeA.model_route !== modeB.model_route) diff.push(`  model_route: '${modeA.model_route}' → '${modeB.model_route}'`);
-        if (modeA.autonomy !== modeB.autonomy) diff.push(`  autonomy: ${modeA.autonomy} → ${modeB.autonomy}`);
-        if (modeA.context_budget !== modeB.context_budget) diff.push(`  context_budget: ${modeA.context_budget} → ${modeB.context_budget}`);
-
-        return diff.length ? `Diff ${nameA} ↔ ${nameB}:\n${diff.join('\n')}` : `Modes '${nameA}' and '${nameB}' are identical.`;
-      });
+      logger.info('Mode System: /mode command registered');
+    } catch (e) {
+      // Duplicate registration (fiber reload) or a registry reject — degrade to a warning.
+      logger.warn(`Mode System: could not register /mode command: ${e.message}`);
+    }
+  } else {
+    logger.warn('Mode System: "commands" service unavailable; /mode not registered');
   }
 
   // --- Cordis Service: modeSystem ---
@@ -222,4 +290,6 @@ module.exports.apply = function(ctx, config) {
   });
 
   logger.info('Mode System initialized');
-};
+}
+
+export { name, inject, apply };

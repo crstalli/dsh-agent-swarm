@@ -1,28 +1,25 @@
-# DSH Agent Swarm — Cordis plugin composition
-# Implements: coord-core (hub+session-store+broadcast), mode-system (run-modes+prompt-layers), resource-mgr (wake+leases)
+# dsh-agent-swarm — Cordis bundle patch.
 #
-# Install: dsh plugin --profile PWtest add "github:<org>/dsh-agent-swarm#<full-sha>"
+# A bundle patch is a LIST of patch operations applied over the (initially empty)
+# profile entry list. `insert` appends plugin rows; each row's `name` is a bare
+# subpath specifier resolved against this package's `exports` (see package.json).
 #
-# Prerequisites:
-#   - Hub server starts on port 4100 (configurable via DSH_COORD_HUB_PORT)
-#   - DSH_COORD_HUB_TOKEN env var for auth
-#   - pwtest profile on port 3083+ (never 3080)
+# No `config` is supplied here: every module reads its hub URL / port / token from
+# the environment (DSH_COORD_HUB_URL / _PORT / _TOKEN) and falls back to built-in
+# defaults, so rows stay identity-only and need no ${VAR} expansion. The
+# discord-bot row works the same way: the supervisor reads DISCORD_TOKEN /
+# DISCORD_GUILD_ID / DISCORD_CHANNEL_CATEGORY_ID from the process environment
+# first and only fills anything missing from channel-ui/discord/.env, so it
+# spawns with no config block of its own.
+- insert:
+    - id: coord-core
+      name: dsh-agent-swarm/coord-core
 
-- id: coord-core
-  name: './coord-core/index.js'
-  config:
-    hubPort: ${DSH_COORD_HUB_PORT:-4100}
-    hubToken: ${DSH_COORD_HUB_TOKEN:-dev-token}
+    - id: mode-system
+      name: dsh-agent-swarm/mode-system
 
-- id: mode-system
-  name: './mode-system/index.js'
-  config:
-    modesDir: modes
-    hubToken: ${DSH_COORD_HUB_TOKEN:-dev-token}
+    - id: resource-mgr
+      name: dsh-agent-swarm/resource-mgr
 
-- id: resource-mgr
-  name: './resource-mgr/index.js'
-  config:
-    leaseTtl: 300000
-    wakePollInterval: 3000
-    hubToken: ${DSH_COORD_HUB_TOKEN:-dev-token}
+    - id: discord-bot
+      name: dsh-agent-swarm/discord-bot

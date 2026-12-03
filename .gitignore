@@ -31,3 +31,6 @@ hubdb-demo/
 # OS / editor
 .DS_Store
 *.swp
+
+# Smoke / scratch scripts
+.smoke/

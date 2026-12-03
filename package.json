@@ -1,0 +1,53 @@
+{
+  "name": "dsh-agent-swarm",
+  "version": "1.0.0",
+  "description": "Agent-swarm coordination for DeepSeek Harness: an in-process hub (coord-core) plus thin-client plugins (mode-system, resource-mgr) and a supervised Discord bridge (discord-bot).",
+  "type": "module",
+  "exports": {
+    "./coord-core": "./coord-core/index.js",
+    "./mode-system": "./mode-system/index.js",
+    "./resource-mgr": "./resource-mgr/index.js",
+    "./discord-bot": "./discord-bot/index.js",
+    "./coord-core/harness-bridge.js": "./coord-core/harness-bridge.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "coord-core/index.js",
+    "coord-core/harness-bridge.js",
+    "coord-core/harness-patch-template.yml",
+    "mode-system/index.js",
+    "resource-mgr/index.js",
+    "discord-bot/index.js",
+    "channel-ui/discord/discord-bot.js",
+    "channel-ui/discord/package.json",
+    "channel-ui/discord/.env.example",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": "0.2.2-rc.1",
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0"
+  },
+  "dependencies": {
+    "discord.js": "^14.14.1",
+    "node-fetch": "^3.3.2"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "bundle",
+    "plugins",
+    "agent-swarm",
+    "coordination"
+  ],
+  "license": "MIT"
+}

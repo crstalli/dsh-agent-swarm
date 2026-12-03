@@ -14,17 +14,17 @@
  * Install: dsh plugin --profile PWtest add "github:<org>/dsh-agent-swarm#<sha>"
  */
 
-const http = require('http');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const { URL } = require('url');
-const harnessBridge = require('./harness-bridge');
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { URL, fileURLToPath } from 'node:url';
+import * as harnessBridge from './harness-bridge.js';
 
-module.exports.name = 'coord-core';
-module.exports.inject = [];
+const name = 'coord-core';
+const inject = [];
 
-module.exports.apply = function(ctx, config) {
+function apply(ctx, config) {
   const logger = ctx.get('logger') || { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
   logger.info('Coordination Core starting...');
 
@@ -920,6 +920,11 @@ module.exports.apply = function(ctx, config) {
     logger.error(`Hub server error: ${err.message}`);
   });
 
+  // Close the hub server when this plugin is disposed (reverse of listen above).
+  ctx.effect(() => () => {
+    try { server.close(); } catch {}
+  }, 'coord-hub-server');
+
   // --- Cordis Service: coordHub ---
   ctx.provide('coordHub', {
     // Session operations
@@ -1065,17 +1070,20 @@ module.exports.apply = function(ctx, config) {
   });
 
   logger.info('Coordination Core initialized');
-};
+}
 
 // Standalone mode: `node coord-core/index.js` starts the hub server directly
 // (e.g. from start-hub.sh) without the DSH plugin loader.
-if (require.main === module) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const standaloneCtx = {
     get: (name) => (name === 'logger' ? console : null),
-    provide: () => {}
+    provide: () => {},
+    effect: () => {}
   };
-  module.exports.apply(standaloneCtx, {
+  apply(standaloneCtx, {
     hubPort: process.env.DSH_COORD_HUB_PORT,
     hubToken: process.env.DSH_COORD_HUB_TOKEN
   });
 }
+
+export { name, inject, apply };

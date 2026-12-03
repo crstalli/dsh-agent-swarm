@@ -38,12 +38,13 @@
  *   GET  /harness/poll?since=<seq>            {events, cursor, resync?, inventory}
  */
 
-'use strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
-const { spawn } = require('child_process');
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // --- Tunables -------------------------------------------------------------
 const PROFILE = process.env.DSH_HARNESS_PROFILE || 'discord-bridge';
@@ -1064,4 +1065,4 @@ function stop() {
   persistSeq();
 }
 
-module.exports = { init, stop, status, handle };
+export { init, stop, status, handle };
