@@ -30,18 +30,21 @@ scope. Written to be checked against the source.
 | `channel-ui/discord` | ✅ | ◑ | Bot built; a live Discord round-trip needs a real token + guild. |
 | `tests/` | ✅ | — | Probe + integration + UI test harness. |
 
+## Resolved (T1 — token + auth hardening, branch `t01-token-auth`)
+
+1. **Auth hardening.** [`checkAuth`](../coord-core/index.js) now requires an exact
+   `Authorization: Bearer <token>` header for every JSON API route — an absent or wrong
+   header gets `401`. Only `/health` and `GET /ui*` remain public (frozen decision #3).
+   The UI receives the token via a server-side-injected `window.__HUB_TOKEN__` (never in
+   the URL). There is **no default token**: the hub and every consumer (discord bot,
+   mode-system, resource-mgr, test scripts) resolve through [`lib/hub-token.cjs`](../lib/hub-token.cjs)
+   — env `DSH_COORD_HUB_TOKEN`, else the 0600 `<hub-data-dir>/hub-token` file the hub
+   creates on first boot. The old `dev-token` default is gone from all code and docs.
+
+2. **Hub-token consistency (bot ↔ hub).** Guaranteed by construction now: all components
+   resolve the same token via `lib/hub-token.cjs`, so an unset env can never desync them.
+
 ## Open items (checkable)
-
-1. **Auth is weak by design of the current code.**
-   [`checkAuth`](../coord-core/index.js#L402) accepts a request when the `Authorization`
-   header is **absent** as well as when it matches the token, and `/health` + `/ui*` need no
-   token at all. On loopback this is acceptable; for anything non-local set a strong
-   `DSH_COORD_HUB_TOKEN` and close the absent-header path.
-
-2. **Hub-token consistency (bot ↔ hub).** The Discord bot falls back to `dev-token`
-   ([`discord-bot.js`](../channel-ui/discord/discord-bot.js)) if `DSH_COORD_HUB_TOKEN` is
-   unset, while a hub may run with a different token. Set `DSH_COORD_HUB_TOKEN` in the bot's
-   `.env` to match the hub.
 
 3. **resource-mgr delivery mutation is partial.** `claimDelivery` / `deadLetter` reach the
    hub via `PUT /deliveries/:id`; the claim/dead-letter semantics are not yet fully
@@ -69,6 +72,6 @@ Per the earlier scope decision, these are **not** part of this plugin:
 |-------|-------|---------------|
 | Hub port | `4100` | `DSH_COORD_HUB_PORT` |
 | Gateway port | `3120` | `DSH_HARNESS_PORT` |
-| Hub token | `dev-token` | `DSH_COORD_HUB_TOKEN` |
+| Hub token | env, else 0600 `hub-token` file | `DSH_COORD_HUB_TOKEN` / `lib/hub-token.cjs` |
 | Store dir | `~/.dsh-hub/coord` | `DASH_HUB_DB_DIR` |
 | Dead-letter after | 5 failures | `DASH_HUB_DELIVERY_MAX_RETRIES` |

@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Direct API tests for DSH Agent Swarm plugins
  * Tests hub server and plugin functionality without browser automation
@@ -9,7 +10,7 @@ async function testPlugins() {
   
   const baseUrl = 'http://127.0.0.1:4100';
   const headers = { 
-    'Authorization': 'Bearer dev-token',
+    'Authorization': `Bearer ${resolveHubToken()}`,
     'Content-Type': 'application/json'
   };
   

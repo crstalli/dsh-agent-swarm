@@ -15,6 +15,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { resolveHubToken } from '../lib/hub-token.cjs';
 
 const name = 'mode-system';
 const inject = ['commands'];
@@ -33,7 +34,8 @@ function apply(ctx, config) {
   // --- Configuration ---
   const cfg = config || {};
   const HUB_URL = process.env.DSH_COORD_HUB_URL || 'http://127.0.0.1:4100';
-  const HUB_TOKEN = process.env.DSH_COORD_HUB_TOKEN || 'dev-token';
+  // Token resolved lazily per call: env DSH_COORD_HUB_TOKEN, else 0600
+  // <hub-data>/hub-token file (lib/hub-token.cjs). Never a default.
   const MODES_DIR = cfg.modesDir || path.join(process.cwd(), 'modes');
 
   // Ensure modes directory exists
@@ -44,7 +46,7 @@ function apply(ctx, config) {
     const url = HUB_URL + pathname;
     const headers = {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${HUB_TOKEN}`
+      'Authorization': `Bearer ${resolveHubToken()}`
     };
     const opts = {
       method,

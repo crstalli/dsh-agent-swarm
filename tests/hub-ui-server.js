@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Simple Web UI for monitoring DSH Agent Swarm Hub
  * 
@@ -10,7 +11,7 @@ const { URL } = require('url');
 
 const HUB_PORT = process.env.DSH_COORD_HUB_PORT || 4100;
 const HUB_URL = `http://127.0.0.1:${HUB_PORT}`;
-const TOKEN = process.env.DSH_COORD_HUB_TOKEN || 'dev-token';
+const TOKEN = resolveHubToken();
 
 function getHubData(path) {
   return fetch(`${HUB_URL}${path}`, {
@@ -151,7 +152,7 @@ const server = http.createServer(async (req, res) => {
         <div class="card">
           <h3>➕ Create New Mode</h3>
           <p>Use API: <code>POST /modes</code></p>
-          <p>Auth: <code>Authorization: Bearer dev-token</code></p>
+          <p>Auth: <code>Authorization: Bearer ${TOKEN}</code></p>
         </div>
       `;
       

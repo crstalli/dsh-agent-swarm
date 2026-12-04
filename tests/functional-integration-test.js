@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Functional Integration Test
  * Tests DSH Agent Swarm functionality in a simulated DSH environment
@@ -29,7 +30,7 @@ class FunctionalIntegrationTest {
         method: options.method || 'GET',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           ...options.headers
         },
         timeout: 5000
@@ -293,7 +294,7 @@ Combined prompt for session processing.
     results.push(await this.test('Environment variables configuration', async () => {
       const envVars = {
         DSH_COORD_HUB_PORT: process.env.DSH_COORD_HUB_PORT || '4100',
-        DSH_COORD_HUB_TOKEN: process.env.DSH_COORD_HUB_TOKEN || 'dev-token',
+        DSH_COORD_HUB_TOKEN: resolveHubToken(),
         DSH_COORD_HUB_URL: process.env.DSH_COORD_HUB_URL || `http://127.0.0.1:${this.hubPort}`,
         DSH_PROFILE_PORT: process.env.DSH_PROFILE_PORT || '3083'
       };

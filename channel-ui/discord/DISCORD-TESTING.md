@@ -16,7 +16,7 @@ export DISCORD_TOKEN="your_bot_token"
 export DISCORD_GUILD_ID="your_guild_id"
 export DISCORD_CHANNEL_CATEGORY_ID="your_category_id"
 export DSH_COORD_HUB_URL="http://127.0.0.1:4100"
-export DSH_COORD_HUB_TOKEN="dev-token"
+# Token: leave unset to use the hub-token file created by the hub (~/.dsh-hub/coord/hub-token)
 
 # 3. Start hub server
 cd /mnt/f/ai/plugins/dsh-agent-swarm

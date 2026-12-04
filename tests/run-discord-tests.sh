@@ -20,7 +20,7 @@ cd "$PLUGIN_ROOT"
 
 # --- Config (env-overridable) -------------------------------------------------
 export DSH_COORD_HUB_URL="${DSH_COORD_HUB_URL:-http://127.0.0.1:4100}"
-export DSH_COORD_HUB_TOKEN="${DSH_COORD_HUB_TOKEN:-dev-token}"
+# Hub token resolved from env DSH_COORD_HUB_TOKEN or the hub-token file (no default)
 export DISCORD_GUILD_ID="${DISCORD_GUILD_ID:-1567802724874059926}"
 export DISCORD_CHANNEL_CATEGORY_ID="${DISCORD_CHANNEL_CATEGORY_ID:-1567802725704409159}"
 [ -n "${DISCORD_TOKEN:-}" ] || { echo "ERROR: DISCORD_TOKEN not set" >&2; exit 2; }

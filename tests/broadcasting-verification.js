@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Broadcasting Verification Test
  * Verifies actual message broadcasting between sessions works end-to-end
@@ -28,7 +29,7 @@ class BroadcastingVerification {
         method: options.method || 'GET',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           ...options.headers
         },
         timeout: 5000

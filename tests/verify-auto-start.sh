@@ -81,7 +81,7 @@ fi
 if [ -n "$DSH_COORD_HUB_TOKEN" ]; then
     echo "✅ DSH_COORD_HUB_TOKEN configured"
 else
-    echo "⚠️ DSH_COORD_HUB_TOKEN not set (using default dev-token)"
+    echo "ℹ️  DSH_COORD_HUB_TOKEN not set (will use <hub-data-dir>/hub-token file)"
 fi
 
 # Summary

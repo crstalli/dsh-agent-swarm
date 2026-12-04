@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 'use strict';
 
 /*
@@ -16,7 +17,7 @@
  *   DISCORD_TOKEN        (required) — a bot token for the guild (can be the bridge token itself)
  *   DISCORD_GUILD_ID     (required)
  *   DSH_COORD_HUB_URL    (default http://127.0.0.1:4100)
- *   DSH_COORD_HUB_TOKEN  (default dev-token)
+ *   DSH_COORD_HUB_TOKEN  (or hub-token file, resolved via lib/hub-token.cjs)
  *
  * Output:
  *   tests/screenshots/<name>-<timestamp>.png
@@ -40,7 +41,7 @@ const fetch = (typeof _f === 'function') ? _f : (_f.default || globalThis.fetch)
 
 const CONFIG = {
   HUB_URL: (process.env.DSH_COORD_HUB_URL || 'http://127.0.0.1:4100').replace(/\/$/, ''),
-  HUB_TOKEN: process.env.DSH_COORD_HUB_TOKEN || 'dev-token',
+  HUB_TOKEN: resolveHubToken(),
   DISCORD_TOKEN: process.env.DISCORD_TOKEN || '',
   DISCORD_GUILD_ID: process.env.DISCORD_GUILD_ID || '',
   SCREENSHOT_DIR: process.env.SCREENSHOT_DIR || '/mnt/f/ai/plugins/dsh-agent-swarm/tests/screenshots',

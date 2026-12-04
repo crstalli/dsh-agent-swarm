@@ -60,5 +60,5 @@ and `/health` + `/ui*` need none. Fine on loopback; a known gap for anything non
 
 See [`../docs/ENV.md`](../docs/ENV.md#hub-coord-coreindexjs) and
 [`../docs/ENV.md`](../docs/ENV.md#delivery-engine-coord-coreharness-bridgejs) for the full list
-and defaults. Key: `DSH_COORD_HUB_PORT` (4100), `DSH_COORD_HUB_TOKEN` (dev-token),
+and defaults. Key: `DSH_COORD_HUB_PORT` (4100), `DSH_COORD_HUB_TOKEN` (env or hub-token file, no default; see lib/hub-token.cjs),
 `DASH_HUB_DB_DIR` (~/.dsh-hub/coord), `DSH_HARNESS_PORT` (3120).

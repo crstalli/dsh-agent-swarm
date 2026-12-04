@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { URL, fileURLToPath } from 'node:url';
 import * as harnessBridge from './harness-bridge.js';
+import { requireHubToken } from '../lib/hub-token.cjs';
 
 const name = 'coord-core';
 const inject = [];
@@ -30,7 +31,9 @@ function apply(ctx, config) {
 
   // --- Configuration ---
   const HUB_PORT = parseInt(process.env.DSH_COORD_HUB_PORT) || 4100;
-  const HUB_TOKEN = process.env.DSH_COORD_HUB_TOKEN || 'dev-token';
+  // Frozen rule: env DSH_COORD_HUB_TOKEN, else 0600 <hub-data>/hub-token file.
+  // Never a default, never hardcoded (lib/hub-token.cjs).
+  const HUB_TOKEN = requireHubToken('coord-hub');
 
   // Store location: an explicit DASH_HUB_DB_DIR wins; otherwise a stable
   // per-user location (~/.dsh-hub/coord) instead of the launch CWD, so the
@@ -221,6 +224,7 @@ function apply(ctx, config) {
 <html>
 <head>
   <title>${title} - DSH Agent Swarm Hub</title>
+  <script>/* token embedded server-side so UI API calls authenticate (frozen rule: never in URL, never a default) */ window.__HUB_TOKEN__ = ${JSON.stringify(HUB_TOKEN)};</script>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }
     .container { max-width: 1200px; margin: 0 auto; background: white; padding: 30px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
@@ -351,7 +355,7 @@ function apply(ctx, config) {
             };
             const res = await fetch('/modes', {
               method: 'POST',
-              headers: { 'Authorization': 'Bearer dev-token', 'Content-Type': 'application/json' },
+              headers: { 'Authorization': 'Bearer ' + window.__HUB_TOKEN__, 'Content-Type': 'application/json' },
               body: JSON.stringify(data)
             });
             document.getElementById('modeResult').textContent = JSON.stringify(await res.json(), null, 2);
@@ -398,10 +402,11 @@ function apply(ctx, config) {
     res.end(JSON.stringify(data));
   };
 
-  // Check auth header
+  // Check auth header: Bearer token REQUIRED on all non-public routes
+  // (/health and GET /ui* are exempt above). No default, no bypass.
   const checkAuth = (req) => {
     const authHeader = req.headers['authorization'];
-    return !authHeader || authHeader === 'Bearer ' + HUB_TOKEN;
+    return typeof authHeader === 'string' && authHeader === 'Bearer ' + HUB_TOKEN;
   };
 
   const server = http.createServer(async (req, res) => {

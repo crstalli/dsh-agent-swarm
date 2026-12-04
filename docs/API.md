@@ -8,7 +8,7 @@ document is written from the actual dispatch code in [`coord-core/index.js`](../
 ## Conventions
 
 - **Auth.** All JSON routes require `Authorization: Bearer <token>` where
-  `<token>` is `DSH_COORD_HUB_TOKEN` (default `dev-token`). The built-in HTML UI routes
+  `<token>` is the resolved hub token: resolved via `lib/hub-token.cjs` (env `DSH_COORD_HUB_TOKEN`, else 0600 `<hub-data-dir>/hub-token` file; no default). The built-in HTML UI routes
   (`/`, `/ui/*`) are reachable without a header. See
   [ARCHITECTURE.md §1](ARCHITECTURE.md#1-coord-core--the-hub).
 - **Bodies** are JSON (`Content-Type: application/json`) unless noted.
@@ -149,7 +149,7 @@ DSH gateway and are the clean session-management surface.
 
 ```bash
 HUB=http://127.0.0.1:4100
-TOK=dev-token
+TOK=$(cat ~/.dsh-hub/coord/hub-token)
 
 # health
 curl -s $HUB/health

@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Playwright UI test for DSH Agent Swarm plugins
  * Tests the web UI and verifies plugins are loaded
@@ -50,7 +51,7 @@ async function testUI() {
     
     for (const ep of endpoints) {
       try {
-        const headers = ep.auth ? { 'Authorization': 'Bearer dev-token' } : {};
+        const headers = ep.auth ? { 'Authorization': `Bearer ${resolveHubToken()}` } : {};
         const response = await page.evaluate(async ({url, headers}) => {
           const res = await fetch(url, { headers });
           return { ok: res.ok, status: res.status };
@@ -70,7 +71,7 @@ async function testUI() {
         const response = await fetch('http://127.0.0.1:4100/modes', {
           method: 'POST',
           headers: { 
-            'Authorization': 'Bearer dev-token',
+            'Authorization': `Bearer ${resolveHubToken()}`,
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({
@@ -90,7 +91,7 @@ async function testUI() {
         // Verify it appears in list
         const modes = await page.evaluate(async () => {
           const res = await fetch('http://127.0.0.1:4100/modes', {
-            headers: { 'Authorization': 'Bearer dev-token' }
+            headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
           });
           return await res.json();
         });
@@ -109,7 +110,7 @@ async function testUI() {
         const response = await fetch('http://127.0.0.1:4100/leases', {
           method: 'POST',
           headers: { 
-            'Authorization': 'Bearer dev-token',
+            'Authorization': `Bearer ${resolveHubToken()}`,
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({

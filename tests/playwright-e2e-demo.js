@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * DSH Agent Swarm - End-to-End Integration Demo
  * 
@@ -99,7 +100,7 @@ class E2EDemo {
       // Test 3: Session API
       console.log('\nTest 3: Session API accessibility');
       const sessions = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
-        headers: { 'Authorization': 'Bearer dev-token' }
+        headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
       });
       console.log(`✅ Found ${sessions.length} sessions`);
       results.tests.push({
@@ -114,7 +115,7 @@ class E2EDemo {
       const newSession = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: {
@@ -153,7 +154,7 @@ class E2EDemo {
       const delivery = await this.makeRequest(`${this.hubUrl}/api/sessions/${newSession.id}/deliveries`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: {
@@ -174,7 +175,7 @@ class E2EDemo {
       console.log('\nTest 7: Mode system integration');
       try {
         const modes = await this.makeRequest(`${this.hubUrl}/api/modes`, {
-          headers: { 'Authorization': 'Bearer dev-token' }
+          headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
         });
         console.log(`✅ Modes accessible: ${modes.length} modes`);
         results.tests.push({
@@ -195,7 +196,7 @@ class E2EDemo {
       console.log('\nTest 8: Broadcast subscriptions');
       try {
         const broadcast = await this.makeRequest(`${this.hubUrl}/api/broadcast/subscribe`, {
-          headers: { 'Authorization': 'Bearer dev-token' }
+          headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
         });
         console.log(`✅ Broadcast endpoint accessible`);
         results.tests.push({

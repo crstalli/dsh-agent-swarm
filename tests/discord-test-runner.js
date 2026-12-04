@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * DSH Agent Swarm Discord Integration Test Runner
  * 
@@ -119,7 +120,7 @@ class DiscordTestRunner {
       const response = await fetch('http://127.0.0.1:4100/api/sessions', {
         method: 'POST',
         headers: {
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify(sessionData)
@@ -175,7 +176,7 @@ class DiscordTestRunner {
       // For now, we verify the session exists and is ready for sync
       
       const sessionsResponse = await fetch('http://127.0.0.1:4100/api/sessions', {
-        headers: { 'Authorization': 'Bearer dev-token' }
+        headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
       });
       
       const sessions = await sessionsResponse.json();
@@ -217,7 +218,7 @@ class DiscordTestRunner {
     try {
       // Get a session
       const sessionsResponse = await fetch('http://127.0.0.1:4100/api/sessions', {
-        headers: { 'Authorization': 'Bearer dev-token' }
+        headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
       });
       
       const sessions = await sessionsResponse.json();
@@ -233,7 +234,7 @@ class DiscordTestRunner {
       const response = await fetch(`http://127.0.0.1:4100/api/sessions/${session.id}/deliveries`, {
         method: 'POST',
         headers: {
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
@@ -279,7 +280,7 @@ class DiscordTestRunner {
     
     try {
       const sessionsResponse = await fetch('http://127.0.0.1:4100/api/sessions', {
-        headers: { 'Authorization': 'Bearer dev-token' }
+        headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
       });
       
       const sessions = await sessionsResponse.json();
@@ -296,7 +297,7 @@ class DiscordTestRunner {
       const response = await fetch(`http://127.0.0.1:4100/api/sessions/${session.id}/deliveries`, {
         method: 'POST',
         headers: {
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({

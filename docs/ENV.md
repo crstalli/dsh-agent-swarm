@@ -13,7 +13,7 @@ default taken **directly from the source** (no drift). Variables marked *config*
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `DSH_COORD_HUB_PORT` | `4100` | Port the hub listens on (bound to `127.0.0.1`). |
-| `DSH_COORD_HUB_TOKEN` | `dev-token` | Bearer token required by the JSON API. See the auth note below. |
+| `DSH_COORD_HUB_TOKEN` | - (see below) | Bearer token required by the JSON API. resolved via `lib/hub-token.cjs` (env `DSH_COORD_HUB_TOKEN`, else 0600 `<hub-data-dir>/hub-token` file; no default). |
 | `DASH_HUB_DB_DIR` | `~/.dsh-hub/coord` | Where the JSON store lives. An explicit value wins; a legacy CWD store (`.dsh-coord-hub`) is migrated once. |
 | `DASH_HUB_ACKED_CAP` | `500` | Max acked rows retained per session. |
 | `DASH_HUB_ACKED_TTL_H` | `168` | Acked-row retention, in hours. |
@@ -66,7 +66,7 @@ Set these in `channel-ui/discord/.env` (copy from `.env.example`).
 | `DISCORD_GUILD_ID` | *(none)* | Guild to operate in. |
 | `DISCORD_CHANNEL_CATEGORY_ID` | *(optional)* | Category channel to group the mirrored channels under. |
 | `DSH_COORD_HUB_URL` | `http://127.0.0.1:4100` | Hub base URL. |
-| `DSH_COORD_HUB_TOKEN` | `dev-token` | Hub bearer token. **Set this to match the hub** if you change the hub's token. |
+| `DSH_COORD_HUB_TOKEN` | - | Hub bearer token. resolved via `lib/hub-token.cjs` (env `DSH_COORD_HUB_TOKEN`, else 0600 `<hub-data-dir>/hub-token` file; no default) - so all components agree automatically. |
 
 ## Client plugins (mode-system, resource-mgr)
 
@@ -75,7 +75,7 @@ These talk to the hub as clients and read the same two connection variables:
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `DSH_COORD_HUB_URL` | `http://127.0.0.1:4100` | Hub base URL. |
-| `DSH_COORD_HUB_TOKEN` | `dev-token` | Hub bearer token. |
+| `DSH_COORD_HUB_TOKEN` | - | Hub bearer token. resolved via `lib/hub-token.cjs` (env `DSH_COORD_HUB_TOKEN`, else 0600 `<hub-data-dir>/hub-token` file; no default). |
 
 ### Plugin config (`cordis.patch.yml`, not env)
 

@@ -12,6 +12,8 @@
  * Install: dsh plugin --profile PWtest add "github:<org>/dsh-agent-swarm#<sha>"
  */
 
+import { resolveHubToken } from '../lib/hub-token.cjs';
+
 const name = 'resource-mgr';
 const inject = ['commands'];
 
@@ -31,7 +33,8 @@ function apply(ctx, config) {
   // --- Configuration ---
   const cfg = config || {};
   const HUB_URL = process.env.DSH_COORD_HUB_URL || 'http://127.0.0.1:4100';
-  const HUB_TOKEN = process.env.DSH_COORD_HUB_TOKEN || 'dev-token';
+  // Token resolved lazily per call: env DSH_COORD_HUB_TOKEN, else 0600
+  // <hub-data>/hub-token file (lib/hub-token.cjs). Never a default.
   const DEFAULT_LEASE_TTL = cfg.leaseTtl || 300000; // 5 minutes
   const WAKE_POLL_INTERVAL = cfg.wakePollInterval || 3000; // 3 seconds
 
@@ -40,7 +43,7 @@ function apply(ctx, config) {
     const url = HUB_URL + pathname;
     const headers = {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${HUB_TOKEN}`
+      'Authorization': `Bearer ${resolveHubToken()}`
     };
     const opts = {
       method,

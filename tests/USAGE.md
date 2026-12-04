@@ -38,7 +38,7 @@ DSH_PORT=3090 DSH_HUB_PORT=4101 DSH_PROFILE=fresh node run-tests.js
 | `DSH_PORT` | 3080 | DSH web UI port |
 | `DSH_WEB_PORT` | - | Alternative to DSH_PORT |
 | `DSH_PROFILE` | pwtest | Profile name |
-| `DSH_HUB_TOKEN` | dev-token | API auth token |
+| `DSH_HUB_TOKEN` | - (hub-token file) | API auth token |
 
 ## What Tests Verify
 
