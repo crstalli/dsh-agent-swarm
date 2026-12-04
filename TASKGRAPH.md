@@ -27,10 +27,10 @@ A user driving the system (GUI + Discord) can:
 - **Non-interactive shells:** inject env via `eval "$(grep -E '^export [A-Z_]+=' ~/.bashrc)"` (bashrc guards interactive-only).
 
 ### Current state snapshot (update each round)
-- **Done:** N0 audit of all cards vs HEAD `a08cf9c` (report delivered 2026-12-03).
-- **Working on:** T1 token+auth (branch `t01-token-auth`).
-- **Next after T1:** T2 wake-path fix (branch `t02-wake-path`), then merge both → **CP-01 "hardened core"**.
-- **Test stack state:** GUI 3090 boot still running from 2026-12-03 verification (token `UX0OZg681JauZclAhLNNMJVBd6UdYV_36a_-ADC3mjs`); will be torn down + rebooted with new code for T1 validation.
+- **Done:** N0 audit of all cards vs HEAD `a08cf9c` (report delivered 2026-12-03); T1 token+auth (2026-12-04, `07adb02`, merged to master as `5778665`).
+- **Working on:** T2 wake-path fix (branch `t02-wake-path`, cut from master `5778665`).
+- **Next after T2:** merge T2 (+folded T3) → **CP-01 "hardened core"** (tag `cp-01-hardened-core` needs one user-validated e2e + one bonzai-rtx-img verdict).
+- **Test stack state:** GREEN on current code — GUI 3090 / bridge 3091 / hub 4110 / harness 3130 (job `bash-42940b39a43d4614`); bot child 324547 env token == file token `1646e336…` (0600); matrix: health 200, no-token 401, file-token 200, dev-token 401. Live stack untouched (3080/3081/4100/3120); live bot 4213 still 401-spams (Decision #6).
 
 ### Decision log
 | # | Date | Decision | Why |
@@ -38,6 +38,9 @@ A user driving the system (GUI + Discord) can:
 | 1 | 12-03 | `web-test` profile switches from `github:#a08cf9c` pin to `link:` install during iteration; SHA re-verified at each checkpoint | fast dev loop; keeps G1 proof at checkpoints |
 | 2 | 12-03 | Token rule (frozen): `DSH_COORD_HUB_TOKEN` env → else 0600 `<hub-data>/hub-token` file, generated random; **no default, no .env committed value** | REQUIREMENTS.md frozen rule; STATUS open #1/#2 |
 | 3 | 12-03 | `/health` + GET `/ui*` stay token-free; everything else requires Bearer | frozen spec; UI page embeds its token server-side |
+| 4 | 12-04 | Multi-process token authority: with one shared `DASH_HUB_DB_DIR`, the process that **binds the hub port** is the token authority (env wins over file); siblings — harness child, bot — receive the token via injected `DSH_COORD_HUB_TOKEN` env | live-verified: hub 4100 in-memory token == default-dir file token `3c711e1d…`; test bot child env == file token; cross-hub token → 401 |
+| 5 | 12-04 | Legacy sentinel in bridge `resolveBotEnv()`: `DSH_COORD_HUB_TOKEN=dev-token` (process env OR pre-T1 cordis.patch.yml config default) is treated as unset → falls through to `lib/hub-token.cjs` resolution | pre-T1 GUIs/configs self-heal on next GUI reboot; sentinel placed AFTER config override so both inheritance paths covered; live GUI 4129 env confirmed clean (dev-token was config default, not env) |
+| 6 | 12-04 | Live-stack degradation accepted: live bot 4213 (old code, env `dev-token`) keeps 401-spaming hub 4100 (≈272 B/s into bot.log) until the next 3080 GUI reboot. Do NOT restart canonical GUI; do NOT kill bot 4213 (respawn inherits same GUI env + old code) | canonical-GUI rule; T1 code + sentinel heal it on next 3080 reboot; bot.log truncated 13.3 MB → 16 KB on 12-04; not a T1 defect (pre-existing old-code skew) |
 
 ---
 
@@ -78,8 +81,8 @@ base/audit-a08cf9c  (N0 ✅ 2026-12-03)
 | ID | Card | Task | Branch | Deps | Validation (once) | Status | Evidence |
 |----|------|------|--------|------|-------------------|--------|----------|
 | N0 | all | Audit cards vs HEAD a08cf9c | — | — | report delivered | ✅ done | report 2026-12-03 |
-| T1 | 00/pkg | Token env→0600 file (no default); kill `dev-token`; `checkAuth` requires Bearer; UI embeds token; bot/mode-system/resource-mgr resolve env→file | t01-token-auth | N0 | boot test hub: `/health` open; `/sessions` no-token→401, token→200; `hub-token` file 0600 exists; UI form works; no `dev-token` in git grep | 🔨 doing | — |
-| T2 | 03 | Wake path: `agents.resume({resumeSessionId, …})` → `handle`, then `handle.agent.followup(summaryTurn)`; verify paused session actually resumes | t02-wake-path | N0 | paused harness session receives delivery → status running, one summary turn in transcript; no double-wake | ⬜ todo | — |
+| T1 | 00/pkg | Token env→0600 file (no default); kill `dev-token`; `checkAuth` requires Bearer; UI embeds token; bot/mode-system/resource-mgr resolve env→file | t01-token-auth | N0 | boot test hub: `/health` open; `/sessions` no-token→401, token→200; `hub-token` file 0600 exists; UI form works; no `dev-token` in git grep | ✅ done 12-04 | `07adb02` → master `5778665`; test-stack 4110 matrix green (health 200 / no-token 401 / file-token 200 / dev-token 401); bot child env == file token; git grep clean except sentinel |
+| T2 | 03 | Wake path: `agents.resume({resumeSessionId, …})` → `handle`, then `handle.agent.followup(summaryTurn)`; verify paused session actually resumes | t02-wake-path | N0 | paused harness session receives delivery → status running, one summary turn in transcript; no double-wake | 🔨 ready (branch cut 12-04) | — |
 | T3 | 03 | Remove dead `ctx.on('session/start'|'end')` listeners; replace with harness heartbeat (STATUS open, vet bug #3) | (in T2) | T2 | no `ctx.on('session/` in grep; watcher starts within ~2s of hub boot | ⬜ todo | — |
 | T4 | 02 | Agent tools `coord.publish/inbox/subscribe/unsubscribe/ack` (flat names) + replay endpoint (last-N/since) | t04-coord-tools | CP-01 | in-session agent calls coord.publish; second session's coord.inbox shows delivery; late subscriber replays; ack removes from inbox | ⬜ todo | — |
 | T5 | 04/05 | `read_playbook(section)` tool; `/mode set` **forks** (new session row, same lineage/state, old archived); token estimate | t05-mode-fork | CP-01 | `/mode set` produces child row (parent_id set, old row archived) with new prompt_hash; read_playbook returns section text | ⬜ todo | — |
@@ -101,3 +104,4 @@ base/audit-a08cf9c  (N0 ✅ 2026-12-03)
 ## Progress log
 - **12-03:** N0 done — per-card remaining-work report delivered (00 ◑, 01 ✗, 02 ◑, 03 ◑, 04 ◑, 05 ◑, 06 ✗, 07 ✗/missing card, 08 ✗, 09 ◑).
 - **12-03:** TASKGRAPH.md created; process rules + MVP definition locked.
+- **12-04:** T1 token+auth done — `lib/hub-token.cjs` shared resolver; Bearer auth on coord-core/mode-system/resource-mgr/discord-bot; UI server-side token; bridge env-injection + legacy `dev-token` sentinel. Validated on test stack (4110): health 200, no-token 401, file-token 200, dev-token 401, bot child env == file token. Committed `07adb02`, merged to master `5778665` (--no-ff). Decisions #4/#5/#6 logged. bot.log truncated 13.3 MB→16 KB. Branch `t02-wake-path` cut.
