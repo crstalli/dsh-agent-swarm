@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Comprehensive Functionality Test Suite
  * Tests all DSH Agent Swarm functionality including:
@@ -96,7 +97,7 @@ class ComprehensiveTestSuite {
       const response = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: {
@@ -115,7 +116,7 @@ class ComprehensiveTestSuite {
       const session1 = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: { name: `Broadcast Test 1 ${Date.now()}`, projectId: 'test' }
@@ -124,7 +125,7 @@ class ComprehensiveTestSuite {
       const session2 = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: { name: `Broadcast Test 2 ${Date.now()}`, projectId: 'test' }
@@ -134,7 +135,7 @@ class ComprehensiveTestSuite {
       const broadcast = await this.makeRequest(`${this.hubUrl}/api/broadcast`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: {
@@ -157,7 +158,7 @@ class ComprehensiveTestSuite {
     // Test 4: Mode system - list modes
     await this.test('Mode system - list available modes', async () => {
       const response = await this.makeRequest(`${this.hubUrl}/api/modes`, {
-        headers: { 'Authorization': 'Bearer dev-token' }
+        headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
       });
       
       if (!Array.isArray(response.data)) {
@@ -183,7 +184,7 @@ class ComprehensiveTestSuite {
       const response = await this.makeRequest(`${this.hubUrl}/api/modes`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: modeData
@@ -199,7 +200,7 @@ class ComprehensiveTestSuite {
       const session = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: { name: `Mode Test ${Date.now()}`, projectId: 'test' }
@@ -211,7 +212,7 @@ class ComprehensiveTestSuite {
         {
           method: 'PUT',
           headers: { 
-            'Authorization': 'Bearer dev-token',
+            'Authorization': `Bearer ${resolveHubToken()}`,
             'Content-Type': 'application/json'
           },
           body: { modeName: 'default' }
@@ -226,7 +227,7 @@ class ComprehensiveTestSuite {
       const response = await this.makeRequest(`${this.hubUrl}/api/modes/diff`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: {
@@ -247,7 +248,7 @@ class ComprehensiveTestSuite {
       const response = await this.makeRequest(`${this.hubUrl}/api/prompt/compile`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: {
@@ -275,7 +276,7 @@ class ComprehensiveTestSuite {
     // Test 9: Session store - list sessions
     await this.test('Session store - list all sessions', async () => {
       const response = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
-        headers: { 'Authorization': 'Bearer dev-token' }
+        headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
       });
 
       if (!Array.isArray(response.data)) {
@@ -324,7 +325,7 @@ class ComprehensiveTestSuite {
       const session = await this.makeRequest(`${this.hubUrl}/api/sessions`, {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: { name: `Archive Test ${Date.now()}`, projectId: 'test' }
@@ -332,7 +333,7 @@ class ComprehensiveTestSuite {
 
       const response = await this.makeRequest(
         `${this.hubUrl}/api/sessions/${session.data.id}/archive`,
-        { method: 'POST', headers: { 'Authorization': 'Bearer dev-token' } }
+        { method: 'POST', headers: { 'Authorization': `Bearer ${resolveHubToken()}` } }
       );
 
       if (!response.data.archived) {

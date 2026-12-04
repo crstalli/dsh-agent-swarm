@@ -8,7 +8,7 @@ compilation** turns a mode into a layered prompt for a session.
 
 mode-system is a **hub client** — it does not hold state itself. It reads
 `DSH_COORD_HUB_URL` (default `http://127.0.0.1:4100`) and `DSH_COORD_HUB_TOKEN`
-(default `dev-token`) and talks to the hub with a Bearer token and a 5 s timeout
+and talks to the hub with a Bearer token (token: env or hub-token file via lib/hub-token.cjs) and a 5 s timeout
 ([`index.js#L38`](index.js#L38)).
 
 ## Entry point

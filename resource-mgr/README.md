@@ -6,7 +6,7 @@ GPU, seats) with TTL leases and **wakes** paused sessions with pending deliverie
 ## Role in the system
 
 Like mode-system, resource-mgr is a **hub client**: it reads `DSH_COORD_HUB_URL`
-(default `http://127.0.0.1:4100`) and `DSH_COORD_HUB_TOKEN` (default `dev-token`), and holds no
+(default `http://127.0.0.1:4100`) and `DSH_COORD_HUB_TOKEN` (env or hub-token file via lib/hub-token.cjs), and holds no
 state of its own ([`index.js#L29`](index.js#L29)).
 
 ## Entry point

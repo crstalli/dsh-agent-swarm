@@ -151,7 +151,7 @@ async function runIntegrationDemo() {
 
 4. Hub provides REST API immediately
    Base URL: http://127.0.0.1:4100
-   Auth: Bearer dev-token
+   Auth: Bearer <token from env or <hub-data>/hub-token file>
 
 5. All functionality available via:
    - Direct API calls

@@ -10,7 +10,8 @@
     "./discord-bot": "./discord-bot/index.js",
     "./coord-core/harness-bridge.js": "./coord-core/harness-bridge.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./lib/hub-token.cjs": "./lib/hub-token.cjs"
   },
   "files": [
     "coord-core/index.js",
@@ -23,7 +24,8 @@
     "channel-ui/discord/package.json",
     "channel-ui/discord/.env.example",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "lib/hub-token.cjs"
   ],
   "dsh": {
     "bundle": {

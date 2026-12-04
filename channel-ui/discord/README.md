@@ -34,7 +34,7 @@ Config is read from `.env` (see [`.env.example`](.env.example)) or the environme
 | `DISCORD_GUILD_ID` | — | — | The Discord server (guild) to mirror into. |
 | `DISCORD_CHANNEL_CATEGORY_ID` | — | — | Category under which session channels are created. |
 | `DSH_COORD_HUB_URL` | — | `http://127.0.0.1:4100` | Hub to talk to. |
-| `DSH_COORD_HUB_TOKEN` | — | `dev-token` | Bearer token for the hub API. |
+| `DSH_COORD_HUB_TOKEN` | — | — (env or hub-token file, no default) | Bearer token for the hub API. |
 
 The bot needs a **running hub** and, for the harness layer, a **running gateway** (the bridge
 spawns one automatically when the hub starts as a plugin).

@@ -24,7 +24,7 @@ When you run `dsh --profile <p> web` with the patch active in profile `<p>`:
 dsh web (profile <p>)
   └─ cordis loader evaluates the active plugin entries
        └─ coord-core: module.exports.apply(ctx, config)          ← index.js#L27
-            ├─ resolve HUB_PORT / HUB_TOKEN / HUB_DB_DIR from env (defaults 4100 / dev-token)
+            ├─ resolve HUB_PORT / HUB_TOKEN / HUB_DB_DIR (port default 4100; token: env or 0600 hub-token file, see lib/hub-token.cjs)
             ├─ harnessBridge.init({ baseDir, logger, store, saveAll })   ← index.js#L215
             │     ├─ ensureServer()  → spawn `dsh --profile <profile> --port 3120 --no-open`
             │     │                       (child process; token read from its boot log; auto-restart)

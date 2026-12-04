@@ -54,7 +54,7 @@ node tests/mode-system-test.js
 ### Start the Hub Server
 ```bash
 cd /mnt/f/ai/plugins/dsh-agent-swarm
-DSH_COORD_HUB_PORT=4100 DSH_COORD_HUB_TOKEN=dev-token node coord-core/index.js
+DSH_COORD_HUB_PORT=4100 node coord-core/index.js   # token auto-created in ~/.dsh-hub/coord/hub-token
 ```
 
 The hub server will start on port 4100 (configurable via `DSH_COORD_HUB_PORT`).
@@ -81,7 +81,7 @@ Once the hub server is running:
 1. **Create test sessions:**
 ```bash
 curl -X POST http://127.0.0.1:4100/api/sessions \
-  -H "Authorization: Bearer dev-token" \
+  -H "Authorization: Bearer $(cat ~/.dsh-hub/coord/hub-token)" \
   -H "Content-Type: application/json" \
   -d '{"name":"Test Session","projectId":"test"}'
 ```
@@ -89,7 +89,7 @@ curl -X POST http://127.0.0.1:4100/api/sessions \
 2. **Broadcast message to sessions:**
 ```bash
 curl -X POST http://127.0.0.1:4100/api/broadcast \
-  -H "Authorization: Bearer dev-token" \
+  -H "Authorization: Bearer $(cat ~/.dsh-hub/coord/hub-token)" \
   -H "Content-Type: application/json" \
   -d '{
     "sessions":["session-id-1","session-id-2"],
@@ -101,7 +101,7 @@ curl -X POST http://127.0.0.1:4100/api/broadcast \
 3. **Verify delivery:**
 ```bash
 curl http://127.0.0.1:4100/api/broadcast/history \
-  -H "Authorization: Bearer dev-token"
+  -H "Authorization: Bearer $(cat ~/.dsh-hub/coord/hub-token)"
 ```
 
 ## Testing Inter-Session Communication
@@ -142,7 +142,7 @@ Event Data → All Sessions with Context
 ### Test Mode Creation
 ```bash
 curl -X POST http://127.0.0.1:4100/api/modes \
-  -H "Authorization: Bearer dev-token" \
+  -H "Authorization: Bearer $(cat ~/.dsh-hub/coord/hub-token)" \
   -H "Content-Type: application/json" \
   -d '{
     "name":"test-mode",
@@ -159,7 +159,7 @@ curl -X POST http://127.0.0.1:4100/api/modes \
 ### Test Mode Diff
 ```bash
 curl -X POST http://127.0.0.1:4100/api/modes/diff \
-  -H "Authorization: Bearer dev-token" \
+  -H "Authorization: Bearer $(cat ~/.dsh-hub/coord/hub-token)" \
   -H "Content-Type: application/json" \
   -d '{"mode1":"default","mode2":"technical"}'
 ```
@@ -167,7 +167,7 @@ curl -X POST http://127.0.0.1:4100/api/modes/diff \
 ### Test Prompt Compilation
 ```bash
 curl -X POST http://127.0.0.1:4100/api/prompt/compile \
-  -H "Authorization: Bearer dev-token" \
+  -H "Authorization: Bearer $(cat ~/.dsh-hub/coord/hub-token)" \
   -H "Content-Type: application/json" \
   -d '{
     "sessionId":"session-id",
@@ -195,7 +195,7 @@ DSH_COORD_HUB_PORT=4100 node coord-core/index.js
 
 ### Environment Variables
 - `DSH_COORD_HUB_PORT`: Hub server port (default: 4100)
-- `DSH_COORD_HUB_TOKEN`: Auth token (default: dev-token)
+- `DSH_COORD_HUB_TOKEN`: Auth token (optional; else the hub-token file)
 - `DSH_PROFILE_PORT`: DSH profile port (3083+ for pwtest)
 
 ## Testing Results
@@ -250,7 +250,7 @@ cat /mnt/f/ai/plugins/dsh-agent-swarm/tests/results/broadcast-verification-simul
 **Problem:** 401 Unauthorized errors
 **Solution:** Use correct auth header:
 ```
-Authorization: Bearer dev-token
+Authorization: Bearer <contents of ~/.dsh-hub/coord/hub-token>
 ```
 
 ### Port Conflicts

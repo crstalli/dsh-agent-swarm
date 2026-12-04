@@ -67,7 +67,7 @@ The hub is a raw `http` server (no Express). `apply()` is the DSH plugin entry p
 - **Port / host:** `DSH_COORD_HUB_PORT` (default `4100`), bound to **`127.0.0.1` only**
   ([`index.js#L915`](../coord-core/index.js#L915)). It is never exposed to the network.
 - **Auth:** every non-UI route is guarded by a Bearer token
-  (`DSH_COORD_HUB_TOKEN`, default `dev-token`) via `checkAuth`
+  (resolved via `lib/hub-token.cjs` (env `DSH_COORD_HUB_TOKEN`, else 0600 `<hub-data-dir>/hub-token` file; no default)) via `checkAuth`
   ([`index.js#L402`](../coord-core/index.js#L402)). The `Authorization` header is compared
   to `HUB_TOKEN`. (There is an intentional no-header bypass path for the built-in UI; see
   [STATUS.md](STATUS.md) for the hardening that is still open.)

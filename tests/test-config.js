@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Test configuration with environment variables
  * Supports configurable ports for testing different DSH instances
@@ -24,5 +25,5 @@ module.exports = {
   },
   
   // Auth token
-  authToken: process.env.DSH_HUB_TOKEN || 'dev-token'
+  authToken: resolveHubToken()
 };

@@ -6,11 +6,12 @@ echo "=========================================="
 
 # Set defaults if not provided
 export DSH_COORD_HUB_PORT=${DSH_COORD_HUB_PORT:-4100}
-export DSH_COORD_HUB_TOKEN=${DSH_COORD_HUB_TOKEN:-dev-token}
+# Token: env DSH_COORD_HUB_TOKEN wins; otherwise the hub creates/reads the
+# 0600 hub-token file in DASH_HUB_DB_DIR (default ~/.dsh-hub/coord). No default.
 
 echo "📋 Configuration:"
 echo "   Hub Port: $DSH_COORD_HUB_PORT"
-echo "   Auth Token: $DSH_COORD_HUB_TOKEN"
+echo "   Auth Token: ${DSH_COORD_HUB_TOKEN:-<resolved from hub-token file>} (see lib/hub-token.cjs)"
 echo "   Web UI: http://127.0.0.1:$DSH_COORD_HUB_PORT/ui"
 echo ""
 

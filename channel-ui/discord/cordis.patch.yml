@@ -27,9 +27,9 @@ env:
     default: http://127.0.0.1:4100
   
   DSH_COORD_HUB_TOKEN:
-    description: Hub server auth token
+    description: Hub server auth token. Optional; if unset the bot resolves it
+                 from the hub-token file created by the hub (mode 0600).
     required: false
-    default: dev-token
 
 # Plugin hooks
 hooks:

@@ -18,11 +18,14 @@ const _fetchModule = require('node-fetch');
 const fetch = (typeof _fetchModule === 'function') ? _fetchModule : (_fetchModule.default || globalThis.fetch);
 const path = require('path');
 const fs = require('fs');
+const { resolveHubToken } = require('../../lib/hub-token.cjs');
 
 // Configuration
 const CONFIG = {
   HUB_URL: process.env.DSH_COORD_HUB_URL || 'http://127.0.0.1:4100',
-  HUB_TOKEN: process.env.DSH_COORD_HUB_TOKEN || 'dev-token',
+  // Resolved lazily at first hub call (env, else 0600 <hub-data>/hub-token file).
+  // Never a default: the hub creates the file on first boot.
+  get HUB_TOKEN() { return resolveHubToken(); },
   DISCORD_GUILD_ID: process.env.DISCORD_GUILD_ID,
   DISCORD_CHANNEL_CATEGORY_ID: process.env.DISCORD_CHANNEL_CATEGORY_ID,
   // 1.5s poll keeps DSH→Discord sync comfortably inside the 5s target even with

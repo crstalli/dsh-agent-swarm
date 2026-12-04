@@ -29,12 +29,21 @@
  *   - hubUrl  / hubToken : override DSH_COORD_HUB_URL / DSH_COORD_HUB_TOKEN
  *   - guildId / categoryId : override DISCORD_GUILD_ID / DISCORD_CHANNEL_CATEGORY_ID
  *   - noRestart : log fatal errors once instead of respawning (bot file missing)
+ *
+ * Hub token hardening:
+ *   If no explicit DSH_COORD_HUB_TOKEN comes from process env, `.env`, or
+ *   config, the supervisor resolves it via the shared lib/hub-token.cjs
+ *   (env DSH_COORD_HUB_TOKEN, else the 0600 hub-token file in the hub data
+ *   dir) and injects it into the child, so the bot never falls back to a
+ *   default token. If no token can be resolved at all, spawning is deferred
+ *   (retried on the restart cycle) and an error is logged once.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { requireHubToken } from '../lib/hub-token.cjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bundleRoot = path.join(__dirname, '..');
@@ -103,6 +112,7 @@ function apply(ctx, config) {
     for (const k of WANTED) {
       if (process.env[k] !== undefined && process.env[k] !== '') {
         // process env wins — do not touch it
+        env[k] = process.env[k];
         sources[k] = 'process.env';
       } else if (fileVals[k] !== undefined && fileVals[k] !== '') {
         env[k] = fileVals[k];
@@ -116,6 +126,27 @@ function apply(ctx, config) {
         sources[envKey] = 'config';
       }
     }
+    // Legacy sentinel: GUIs/rows booted before T1 may still carry the old
+    // hardcoded default 'dev-token' (via process env or the pre-T1
+    // cordis.patch.yml config default). T1 hubs only accept dev-token when
+    // the hub itself was booted with that env override, so inheriting it
+    // here would almost always 401. Drop it so the shared lib resolves the
+    // real token (env override first, then the token file) instead.
+    if (env.DSH_COORD_HUB_TOKEN === 'dev-token') {
+      delete env.DSH_COORD_HUB_TOKEN;
+      sources.DSH_COORD_HUB_TOKEN = '(legacy dev-token ignored)';
+    }
+    // hub token hardening: last-resort resolution via the shared lib so the
+    // child always authenticates with the real hub token (never a default).
+    // Explicit sources above (process env, .env, config) still win.
+    if (!env.DSH_COORD_HUB_TOKEN) {
+      try {
+        env.DSH_COORD_HUB_TOKEN = requireHubToken('discord-bridge');
+        sources.DSH_COORD_HUB_TOKEN = 'lib/hub-token.cjs (resolved)';
+      } catch (e) {
+        return { env, sources, tokenError: e.message };
+      }
+    }
     return { env, sources };
   }
 
@@ -124,6 +155,7 @@ function apply(ctx, config) {
   let stopping = false;
   let fatal = false;
   let restartTimer = null;
+  let tokenErrLogged = false;
 
   function scheduleRestart() {
     if (stopping || fatal || restartTimer) return;
@@ -146,6 +178,15 @@ function apply(ctx, config) {
     }
 
     const { env, sources } = resolveBotEnv();
+    if (sources.tokenError) {
+      if (!tokenErrLogged) {
+        logger.error(`discord-bot: cannot resolve hub token (${sources.tokenError}); deferring spawn until a token is available.`);
+        tokenErrLogged = true;
+      }
+      scheduleRestart();
+      return;
+    }
+    tokenErrLogged = false;
     if (!env.DISCORD_TOKEN) {
       logger.error('discord-bot: DISCORD_TOKEN is not set (neither in process env nor .env); not spawning. Export it before `dsh web` to enable the bridge.');
       return;

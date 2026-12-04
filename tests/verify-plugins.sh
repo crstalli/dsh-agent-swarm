@@ -9,7 +9,7 @@ set -e
 HUB_PORT="${DSH_HUB_PORT:-4100}"
 DSH_PORT="${DSH_PORT:-${DSH_WEB_PORT:-3080}}"
 PROFILE="${DSH_PROFILE:-pwtest}"
-TOKEN="${DSH_HUB_TOKEN:-dev-token}"
+TOKEN="${DSH_HUB_TOKEN:-${DSH_COORD_HUB_TOKEN:-$(cat "$(dirname "$HUB_DIR")/hub-token" 2>/dev/null || cat "$HUB_DIR/hub-token" 2>/dev/null)}}"
 
 BASE_URL="http://127.0.0.1:${HUB_PORT}"
 DSH_URL="http://127.0.0.1:${DSH_PORT}"

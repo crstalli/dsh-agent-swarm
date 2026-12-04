@@ -161,5 +161,5 @@ Every component directory also has its own README that goes deeper than the `doc
   refuses to start without it.
 - Copy [`channel-ui/discord/.env.example`](channel-ui/discord/.env.example) to `.env` and fill it in.
 - The hub listens on **loopback only** (`127.0.0.1`) and uses a Bearer token
-  (`DSH_COORD_HUB_TOKEN`, default `dev-token`). Change the default token if you will run the
+  (resolved via `lib/hub-token.cjs` (env `DSH_COORD_HUB_TOKEN`, else 0600 `<hub-data-dir>/hub-token` file; no default)). Run the
   hub on a shared machine.

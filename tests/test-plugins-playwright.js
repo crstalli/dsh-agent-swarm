@@ -1,3 +1,4 @@
+const { resolveHubToken } = require('../lib/hub-token.cjs'); // token: env DSH_COORD_HUB_TOKEN or <hub-data>/hub-token file (no default)
 /**
  * Playwright test for DSH Agent Swarm plugins
  * Tests coord-core, mode-system, resource-mgr plugins
@@ -37,7 +38,7 @@ async function testPlugins() {
     for (const test of hubTests) {
       try {
         const response = await fetch(test.url, {
-          headers: { 'Authorization': 'Bearer dev-token' }
+          headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
         });
         if (response.ok) {
           const data = await response.json();
@@ -56,7 +57,7 @@ async function testPlugins() {
       const createResponse = await fetch('http://127.0.0.1:4100/modes', {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
@@ -74,7 +75,7 @@ async function testPlugins() {
         // Test 5: Verify mode appears in list
         console.log('\n📋 Test 5: Verifying mode in list');
         const listResponse = await fetch('http://127.0.0.1:4100/modes', {
-          headers: { 'Authorization': 'Bearer dev-token' }
+          headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
         });
         const modes = await listResponse.json();
         const found = modes.find(m => m.name === 'playwright-test-mode');
@@ -92,7 +93,7 @@ async function testPlugins() {
       const leaseResponse = await fetch('http://127.0.0.1:4100/leases', {
         method: 'POST',
         headers: { 
-          'Authorization': 'Bearer dev-token',
+          'Authorization': `Bearer ${resolveHubToken()}`,
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
@@ -108,7 +109,7 @@ async function testPlugins() {
         
         // Verify lease is held
         const leases = await fetch('http://127.0.0.1:4100/leases', {
-          headers: { 'Authorization': 'Bearer dev-token' }
+          headers: { 'Authorization': `Bearer ${resolveHubToken()}` }
         }).then(r => r.json());
         const found = leases.find(l => l.resource === '/playwright-test-resource');
         console.log(found ? `✓ Lease verified` : `✗ Lease not found`);
