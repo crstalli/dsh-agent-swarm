@@ -1,0 +1,8 @@
+# Test-only overlay: keep the throwaway GUI from fighting the live chrome-eye
+# bridge over 3081 and spawning retry loops.
+- id: chrome-eye-tools
+  disabled: true
+- id: chrome-eye-bridge
+  disabled: true
+- id: preset-chrome-eye
+  disabled: true

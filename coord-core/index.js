@@ -453,7 +453,18 @@ function apply(ctx, config) {
 
     if (pathname === '/sessions' && method === 'POST') {
       const body = await parseBody(req);
-      const newId = store.generateId();
+      // Honor an explicit id so a REAL DSH agent session can be registered by
+      // its actual id. The resource-mgr wake watcher drives pending deliveries
+      // by subscriber_id, which must equal the live DSH session id for wake to
+      // succeed, and POST /sessions/:id/delivers derives subscriber_id from the
+      // URL path. Auto-generating an id would make them irreconcilable.
+      let newId = (body.id && typeof body.id === 'string' && body.id.trim())
+        ? body.id.trim()
+        : store.generateId();
+      if (store.sessions.find(s => s.id === newId)) {
+        sendJson(res, 409, { error: `Session id already exists: ${newId}` });
+        return;
+      }
       const session = {
         id: newId,
         name: body.name || body.session_name || `session-${newId.slice(0, 8)}`,
@@ -552,6 +563,10 @@ function apply(ctx, config) {
         source: body.source || null,
         discord_message_id: body.discordMessageId || null,
         status: 'pending',
+        // Default per-session posts to immediate so the resource-mgr wake
+        // watcher (which filters on wake_policy === 'immediate') drives them
+        // without a live Discord bridge. Mirrors the broadcast paths.
+        wake_policy: body.wake_policy || 'immediate',
         deliver_at: new Date().toISOString(),
         retry_count: 0,
         created_at: new Date().toISOString()
