@@ -57,6 +57,10 @@ base/audit-a08cf9c  (N0 ✅ 2026-12-03)
 │   ├── T2 wake-path fix         (t02-wake-path)  dep: ─┼─→ CP-01 "hardened core"
 │   └── T3 dead-listener cleanup (folded into T2)  dep:┘
 │
+├── A2: act-on-wakes            dep: CP-01
+│   └── T2b wake turn-kick + topics/queues usability (t02b-turn-kick)
+│        (makes injected prompts drive real agent turns; feeds branch-B UX)
+│
 ├── B: agent surface            dep: CP-01
 │   ├── T4 coord.* tools + replay (t04-coord-tools)    ─┐
 │   └── T5 read_playbook + mode-fork (t05-mode-fork)   ─┼─→ CP-02 "agent-driven swarm"
@@ -77,6 +81,57 @@ base/audit-a08cf9c  (N0 ✅ 2026-12-03)
             ├── T9b PWA channel-ui (t9b-pwa)                (post-MVP, largest)
             └── T10 integrator pass: 2-host e2e, integration/README.md,
                 DECISIONS.md, per-card acceptance (t10-integration)
+```
+
+## Plugin runtime flow (mermaid)
+
+Solid edges = shipped (T1/T2/T3). Dashed edges = planned (T2b turn-kick, T4 agent tools).
+Key property: **sessions are passive** — the hub never calls them; resource-mgr (inside the GUI process) polls the hub and pushes deliveries in.
+
+```mermaid
+flowchart TB
+    subgraph clients["Clients (any HTTP client with the hub token)"]
+        USER["you / curl / scripts"]
+        BOT["Discord bot"]
+    end
+
+    subgraph hub["coord-core — hub (port 4100, in-process plugin)"]
+        AUTH["T1 auth: Bearer token required<br/>(except /health and /ui*)"]
+        TOP["Topics / broadcasts<br/>POST /topics/&lt;name&gt;/messages"]
+        SUB["Subscriptions table (persistent)<br/>POST /subscriptions<br/>{subscriber_id, topic, wake_policy?}"]
+        Q[("Delivery queue — one row per publish per matching subscriber<br/>status: pending → claimed → acknowledged / dead-letter<br/>GET /topics/&lt;name&gt; = depth + subscribers")]
+        DLQ["Dead-letter after retries<br/>+ notify('coord.delivery.dead-lettered')"]
+    end
+
+    subgraph rm["resource-mgr (GUI-process plugin)"]
+        POLL["Wake watcher<br/>polls GET /deliveries every 3 s"]
+        LEASE["Lease checkout / check-in<br/>BUSY session → release lease, retry later"]
+        WAKE["wakeTurn (T2)<br/>session.append — transcript text only,<br/>no LLM prompt (append-only by design)"]
+        KICK["T2b PLANNED: turn-kick<br/>agent.followup on injected prompt<br/>→ real agent turn (no double-injection)"]
+    end
+
+    subgraph sess["Agent sessions (passive subscribers)"]
+        SA["Session A — live"]
+        SB["Session B — paused<br/>(agents.resume path)"]
+        LLM["Agent LLM turn"]
+    end
+
+    USER --> AUTH
+    BOT --> AUTH
+    AUTH --> TOP
+    TOP -->|"fan-out per matching subscriber"| Q
+    SUB -.->|"subscriber_id match"| Q
+    Q --> POLL
+    POLL --> LEASE
+    LEASE --> WAKE
+    WAKE -->|"append user/message"| SA
+    WAKE -->|"append + resume"| SB
+    WAKE -.->|"T2b"| KICK
+    KICK -.-> LLM
+    SA --> LLM
+    LLM -->|"claim + ack delivery"| Q
+    POLL -->|"retries exhausted"| DLQ
+    USER -.->|"T4: coord.publish/inbox/subscribe tools"| AUTH
 ```
 
 ## Node table
