@@ -12,10 +12,21 @@
  * Install: dsh plugin --profile PWtest add "github:<org>/dsh-agent-swarm#<sha>"
  */
 
+import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import { resolveHubToken } from '../lib/hub-token.cjs';
 
 const name = 'resource-mgr';
 const inject = ['commands'];
+
+// E2E diagnostics: the plugin logger is not captured by the e2e runner's log
+// file, so also mirror key watcher decisions to a flat file we can inspect.
+const RMGR_DEBUG_LOG = process.env.RMGR_DEBUG_LOG || '/tmp/swarm-e2e/rmgr.log';
+const dbg = (msg) => {
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  try { appendFileSync(RMGR_DEBUG_LOG, line); } catch { /* best effort */ }
+  try { process.stderr.write(line); } catch { /* best effort */ }
+};
 
 function apply(ctx, config) {
   const logger = ctx.get('logger') || { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
@@ -26,9 +37,15 @@ function apply(ctx, config) {
   // pattern used by the official command plugins. We still fall back to ctx.get() and
   // guard, so a host without the service degrades to a warning instead of crashing apply.
   const commands = ctx.commands ?? ctx.get('commands');
-  // `agents` is an optional resume fallback for /wake; keep ctx.get() so a missing
-  // service degrades to the coordHub.createSession path instead of crashing.
-  const agents = ctx.get('agents');
+  // `agents` (AgentRegistry, from the dsh-agent-loop service) drives real wake
+  // turns: agents.get(id) finds a live agent in this process; agents.resume({
+  // resumeSessionId }) revives a paused durable session. The service can
+  // register AFTER this plugin applies (observed: agents=null at apply time in
+  // the web GUI boot order), so resolve it lazily per use; a host that never
+  // registers it still degrades to the logged warning path instead of crashing.
+  const getAgents = () => ctx.get('agents');
+  const agents = getAgents();
+  dbg(`apply: commands=${commands ? 'present' : 'null'} agents=${agents ? 'present' : 'null'} agents.get=${agents ? typeof agents.get : 'n/a'} agents.resume=${agents ? typeof agents.resume : 'n/a'} HUB_URL=${process.env.DSH_COORD_HUB_URL || '(default 4100)'} tokenResolved=${(() => { try { return resolveHubToken() ? 'yes' : 'NO'; } catch (e) { return 'ERR:' + e.message; } })()}`);
 
   // --- Configuration ---
   const cfg = config || {};
@@ -90,69 +107,178 @@ function apply(ctx, config) {
     return leases.filter(l => l.holder_session_id === sessionId);
   };
 
+  // --- Delivery Claiming / Wake-text helpers ---
+  // Cross-process ownership partition: this web (hub-owning) resource-mgr claims
+  // pending immediate deliveries by PUTting them to `waking` with a stable
+  // claimed_by tag, drives ONE wake turn, then acks (success), reverts to
+  // pending (the session is owned by another process — it will finish the
+  // rows), or dead-letters (genuine failure). The bridge gateway drives the
+  // complementary set (rows whose subscriber has agentAvailable === true on
+  // that gateway), so the two never dead-letter each other's rows.
+  const CLAIM_TAG = 'resource-mgr-' + process.pid;
+
+  // A session whose write lease is held by ANOTHER process throws
+  // SessionAlreadyOwnedError from the agents API (message: `session "<id>" is
+  // already owned by an active write handle`). Detect it so such rows are
+  // released back to pending (not dead-lettered) for the owner to complete.
+  const isBusyError = (e) => {
+    if (!e) return false;
+    if (e.name === 'SessionAlreadyOwnedError') return true;
+    return /active write handle|SessionAlreadyOwned|already owned/i.test(e.message || String(e));
+  };
+
+  const claimRow = (id) =>
+    hubCall('PUT', `/deliveries/${id}`, { status: 'waking', claimed_by: CLAIM_TAG });
+  const ackRow = (id) => hubCall('POST', `/deliveries/${id}/ack`);
+  const releaseRow = (id) => hubCall('PUT', `/deliveries/${id}`, { status: 'pending' });
+
+  // Resolve the human-readable text for one delivery: prefer the row's own
+  // content (per-session posts carry it), then its summary, then the parent
+  // broadcast's summary (topic rows carry neither — only a broadcast_id).
+  const deliveryText = async (d) => {
+    if (d.content) return String(d.content);
+    if (d.summary) return String(d.summary);
+    if (d.broadcast_id) {
+      const broadcasts = await hubCall('GET', '/broadcasts');
+      if (Array.isArray(broadcasts)) {
+        const b = broadcasts.find((x) => x && x.id === d.broadcast_id);
+        if (b && (b.summary || b.name)) return String(b.summary || b.name);
+      }
+    }
+    return 'No summary';
+  };
+
+  const buildWakeTurn = async (rows, label = 'Wake event') => {
+    const lines = [];
+    for (const d of rows.slice(0, 4)) lines.push(`- [${d.id}] ${await deliveryText(d)}`);
+    return `${label} — ${rows.length} delivery(s):\n${lines.join('\n')}\n\nHub inbox: /inbox`;
+  };
+
+  // --- Wake Turn Delivery (agents API) ---
+  // Delivers exactly one wake payload into a (possibly paused) session. The
+  // primary path appends the payload directly to the session log as a real
+  // `user/message` event via session.append(..., { surfaceOp: 'append' }):
+  // deterministic, no LLM prompt, no selected-model requirement, and the text
+  // shows up in session/events (and the GUI transcript) immediately. followup()
+  // is the fallback when a session cannot accept a direct append (it queues an
+  // ordinary follow-up turn and needs a selected model). A paused session with
+  // no live agent is revived via agents.resume({ resumeSessionId }) and keeps
+  // its AgentHandle so later wakes stay on the live path. Exactly one commit
+  // path runs per invocation.
+  const wokenHandles = new Map(); // sessionId -> AgentHandle (held for process lifetime)
+
+  const wakeTurn = async (sessionId, turn) => {
+    // Re-resolve per call: the agents service may have registered after apply.
+    const agents = getAgents();
+    const message = {
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text: turn }],
+      source: { kind: 'user' }
+    };
+
+    // Prefer an append directly into the live agent's session log.
+    const live = agents?.get?.(sessionId);
+    dbg(`wakeTurn: session=${sessionId} live=${live ? 'FOUND' : 'null'} live.session.append=${live?.session ? typeof live.session.append : 'n/a'} live.followup=${live ? typeof live.followup : 'n/a'} turnLen=${turn.length} turnHead=${JSON.stringify(turn.slice(0, 40))}`);
+    if (live) {
+      if (live.session && typeof live.session.append === 'function') {
+        try {
+          live.session.append('user/message', message, { surfaceOp: 'append' });
+          dbg(`wakeTurn: session=${sessionId} -> live.session.append(message.id=${message.id})`);
+          return 'live-append';
+        } catch (e) {
+          // Unentered store session, reentrant append, serialization, etc.:
+          // fall through to the followup path rather than dead-lettering.
+          dbg(`wakeTurn: session=${sessionId} live.session.append THREW: ${e.message}; trying followup`);
+        }
+      }
+      if (typeof live.followup === 'function') {
+        live.followup(message);
+        dbg(`wakeTurn: session=${sessionId} -> live.followup(message.id=${message.id})`);
+        return 'live-followup';
+      }
+    }
+
+    // No live agent in this process: revive the durable session, then commit.
+    if (agents && typeof agents.resume === 'function') {
+      const handle = await agents.resume({ resumeSessionId: sessionId });
+      const agent = handle && handle.agent;
+      dbg(`wakeTurn: session=${sessionId} resume handle=${handle ? 'obj' : null} handle.agent=${agent ? 'obj' : null} agent.session.append=${agent?.session ? typeof agent.session.append : 'n/a'} agent.followup=${agent ? typeof agent.followup : 'n/a'}`);
+      if (agent && agent.session && typeof agent.session.append === 'function') {
+        agent.session.append('user/message', message, { surfaceOp: 'append' });
+        wokenHandles.set(sessionId, handle);
+        dbg(`wakeTurn: session=${sessionId} -> resume.agent.session.append(message.id=${message.id})`);
+        return 'resume-append';
+      }
+      if (agent && typeof agent.followup === 'function') {
+        agent.followup(message);
+        wokenHandles.set(sessionId, handle);
+        dbg(`wakeTurn: session=${sessionId} -> resume.agent.followup(message.id=${message.id})`);
+        return 'resume-followup';
+      }
+    }
+
+    dbg(`wakeTurn: session=${sessionId} -> THROW (no live agent, no working resume)`);
+    throw new Error('agents API unavailable: no live agent and no working resume');
+  };
+
   // --- Wake Coordinator ---
   const wakeSession = async (sessionId) => {
-    const deliveries = await hubCall('GET', `/sessions/${sessionId}/inbox`);
-    const pendingDeliveries = Array.isArray(deliveries) ? deliveries.filter(d => d.status === 'pending') : [];
+    // Source pending rows for this session from the live delivery queue by
+    // subscriber_id. This covers BOTH row shapes: topic/broadcast rows
+    // (broadcast_id set) AND per-session posts (session_id set, content set,
+    // broadcast_id null) — the latter are invisible to /inbox, so the inbox
+    // route alone cannot drive them.
+    const deliveries = await hubCall('GET', '/deliveries');
+    const pendingDeliveries = Array.isArray(deliveries)
+      ? deliveries.filter(d => d.subscriber_id === sessionId && d.status === 'pending')
+      : [];
 
     if (!pendingDeliveries.length) return { ok: true, message: 'No pending deliveries' };
 
-    // Build summary turn
-    const summaries = pendingDeliveries.slice(0, 4).map(d =>
-      `- [${d.broadcast_id}] ${d.summary || 'No summary'}`
-    ).join('\n');
+    // Claim before driving so a concurrent watcher tick (or a second /wake)
+    // does not double-deliver the same rows.
+    for (const d of pendingDeliveries) await claimRow(d.id);
 
-    const turn = `Wake event — ${pendingDeliveries.length} pending delivery(s):\n${summaries}\n\nHub inbox: /inbox`;
-
-    // Resume session via dsh agents API
-    if (agents && agents.resume) {
-      await agents.resume(sessionId, turn);
-    } else {
-      // Fallback: try to update session status
-      const hub = ctx.get('coordHub');
-      if (hub) hub.createSession({ mode_id: 'default', status: 'woken' });
+    const turn = await buildWakeTurn(pendingDeliveries);
+    try {
+      // Drive one summary turn on the session (live agent, or resume if paused).
+      const via = await wakeTurn(sessionId, turn);
+      for (const d of pendingDeliveries) await ackRow(d.id);
+      logger.info(`Session ${sessionId} woken (${via}) with ${pendingDeliveries.length} deliveries`);
+      return { ok: true, delivered: pendingDeliveries.length };
+    } catch (e) {
+      // Manual /wake: never dead-letter. Busy (owned elsewhere) → leave the
+      // rows for the owning process; anything else → release for a later attempt.
+      for (const d of pendingDeliveries) await releaseRow(d.id);
+      logger.warn(`Manual wake of ${sessionId} failed${isBusyError(e) ? ' (owned elsewhere)' : ''}: ${e.message}`);
+      return isBusyError(e)
+        ? { ok: true, message: `Session ${sessionId} owned elsewhere; left ${pendingDeliveries.length} pending` }
+        : { ok: false, error: e.message };
     }
-
-    // Mark deliveries as claimed
-    for (const d of pendingDeliveries.slice(0, 4)) {
-      await hubCall('POST', `/deliveries/${d.id}/ack`);
-    }
-
-    logger.info(`Session ${sessionId} woken with ${pendingDeliveries.length} deliveries`);
-    return { ok: true, delivered: pendingDeliveries.length };
   };
 
   const batchedWake = async (sessionId) => {
-    const deliveries = await hubCall('GET', `/sessions/${sessionId}/inbox`);
-    const pending = Array.isArray(deliveries) ? deliveries.filter(d => d.status === 'pending') : [];
+    const deliveries = await hubCall('GET', '/deliveries');
+    const pending = Array.isArray(deliveries)
+      ? deliveries.filter(d => d.subscriber_id === sessionId && d.status === 'pending')
+      : [];
 
     if (pending.length === 0) return { ok: true };
 
-    // Group by subscriber to batch multiple into one turn
-    const bySession = {};
-    pending.forEach(d => {
-      if (!bySession[d.subscriber_id]) bySession[d.subscriber_id] = [];
-      bySession[d.subscriber_id].push(d);
-    });
-
-    // Wake each subscriber with batched summary
-    for (const [subId, subDeliveries] of Object.entries(bySession)) {
-      const summaries = subDeliveries.slice(0, 10).map(d =>
-        `- [${d.broadcast_id}] ${d.summary || 'No summary'}`
-      ).join('\n');
-
-      const turn = `Batched wake — ${subDeliveries.length} delivery(s):\n${summaries}`;
-
-      if (agents && agents.resume) {
-        await agents.resume(subId, turn);
-      }
-
-      for (const d of subDeliveries.slice(0, 10)) {
-        await hubCall('POST', `/deliveries/${d.id}/ack`);
-      }
+    for (const d of pending) await claimRow(d.id);
+    const turn = await buildWakeTurn(pending, 'Batched wake');
+    try {
+      const via = await wakeTurn(sessionId, turn);
+      for (const d of pending.slice(0, 10)) await ackRow(d.id);
+      logger.info(`Batched wake delivered to ${sessionId} (${via})`);
+      return { ok: true, batched: pending.length };
+    } catch (e) {
+      // Undelivered: leave pending for a later attempt instead of acking.
+      for (const d of pending) await releaseRow(d.id);
+      logger.warn(`Batched wake failed for ${sessionId}: ${e.message}`);
+      return { ok: true, batched: 0 };
     }
-
-    return { ok: true, batched: pending.length };
   };
 
   const claimDelivery = async (deliveryId, subscriberId) => {
@@ -164,12 +290,9 @@ function apply(ctx, config) {
     // Check if already claimed
     if (delivery.status !== 'pending') return { ok: false, error: `Already ${delivery.status}` };
 
-    // Check resource leases before claiming
-    const leases = await hubCall('GET', '/leases');
-    const resourceLeases = Array.isArray(leases) ? leases.filter(l => new Date(l.expires_at) > new Date()) : [];
-
-    delivery.status = 'waking';
-    await hubCall('PUT', `/deliveries/${deliveryId}`, { status: 'waking' });
+    // Claim atomically with our identity so other drivers can tell the row
+    // is in flight. (Resource-lease gating happens in the watcher, not here.)
+    await hubCall('PUT', `/deliveries/${deliveryId}`, { status: 'waking', claimed_by: CLAIM_TAG });
 
     return { ok: true, delivery };
   };
@@ -193,32 +316,50 @@ function apply(ctx, config) {
         if (!deliveries || !Array.isArray(deliveries)) return;
 
         const pending = deliveries.filter(d => d.status === 'pending' && d.wake_policy === 'immediate');
+        if (!pending.length) return;
 
-        for (const delivery of pending) {
-          // Skip if already being processed
-          if (delivery.status !== 'pending') continue;
+        dbg(`watcher tick: total=${deliveries.length} pendingImmediate=${pending.length} rows=${JSON.stringify(pending.map(d => ({ id: d.id, sub: d.subscriber_id, session: d.session_id, policy: d.wake_policy, status: d.status, content: String(d.content || '').slice(0, 30) })))}`);
 
-          // Update to waking
-          await hubCall('PUT', `/deliveries/${delivery.id}`, { status: 'waking' });
+        // One wake per subscriber per cycle: a session with N pending
+        // immediate deliveries gets ONE summary turn covering them, not N
+        // wakes (no double-wake).
+        const bySubscriber = new Map();
+        for (const d of pending) {
+          if (!bySubscriber.has(d.subscriber_id)) bySubscriber.set(d.subscriber_id, []);
+          bySubscriber.get(d.subscriber_id).push(d);
+        }
 
-          // Check if subscriber session is already running
-          const session = await hubCall('GET', `/sessions/${delivery.subscriber_id}`);
-          if (session && session.status === 'running') {
-            // Already running, skip wake
-            await hubCall('POST', `/deliveries/${delivery.id}/ack`);
-            continue;
+        for (const [subscriber, subs] of bySubscriber) {
+          // Resource-lease gate: if this subscriber holds a scarce-resource
+          // lease, defer (leave pending) until the lease frees.
+          const held = await isLeaseHeld(subscriber);
+          dbg(`watcher: subscriber=${subscriber} rows=${subs.length} leaseHeld=${held}`);
+          if (held) continue;
+
+          // Read-then-claim: flip the rows to `waking` (with our tag) BEFORE
+          // driving the turn so the next tick / a concurrent /wake skips them.
+          for (const d of subs) await claimRow(d.id);
+          const turn = await buildWakeTurn(subs);
+
+          try {
+            const via = await wakeTurn(subscriber, turn);
+            for (const d of subs) await ackRow(d.id);
+            dbg(`watcher: subscriber=${subscriber} OK via=${via} acked=${subs.length}`);
+            logger.info(`Watcher woke ${subscriber} (${via}) with ${subs.length} delivery(s)`);
+          } catch (e) {
+            if (isBusyError(e)) {
+              // Owned by another process: release so the owner completes it —
+              // do NOT dead-letter a row another live process will finish.
+              for (const d of subs) await releaseRow(d.id);
+              dbg(`watcher: subscriber=${subscriber} BUSY (owned elsewhere) released=${subs.length} err=${e.message}`);
+              logger.warn(`Watcher: ${subscriber} owned elsewhere; ${subs.length} delivery(s) released`);
+            } else {
+              // Genuine failure (agents API unavailable, etc.): dead-letter.
+              logger.warn(`Watcher wake failed for ${subscriber}: ${e.message}`);
+              for (const d of subs) await deadLetter(d.id, `wake failed: ${e.message}`);
+              dbg(`watcher: subscriber=${subscriber} DEAD-LETTER err=${e.message}`);
+            }
           }
-
-          // Check resource leases
-          const resourceHeld = await isLeaseHeld(delivery.subscriber_id);
-          if (resourceHeld) {
-            // Revert to pending, will retry on next cycle
-            await hubCall('PUT', `/deliveries/${delivery.id}`, { status: 'pending' });
-            continue;
-          }
-
-          // Wake the session
-          await wakeSession(delivery.subscriber_id);
         }
       } catch (err) {
         logger.warn(`Wake watcher error: ${err.message}`);
@@ -348,22 +489,17 @@ function apply(ctx, config) {
   });
 
   // --- Lifecycle: start/stop watcher ---
+  // The hub is in-process and its routes exist as soon as this fiber applies,
+  // so a short start timer is the real trigger (the hub process owns the whole
+  // plugin lifetime — per-session start/end events are not the right hook,
+  // and none are wired by the host for plugin-owned lifecycles).
   ctx.effect(() => {
-    const startListener = ctx.on('session/start', async () => {
-      logger.info('Session started, starting wake watcher');
-      await startWakeWatcher();
-    });
-    const endListener = ctx.on('session/end', async () => {
-      logger.info('Session ending, stopping wake watcher');
-      stopWakeWatcher();
-    });
-    // Start the watcher shortly after initialization.
-    const startTimer = setTimeout(() => startWakeWatcher(), 1000);
+    const startTimer = setTimeout(() => {
+      startWakeWatcher().catch(err => logger.warn(`Wake watcher start failed: ${err.message}`));
+    }, 1000);
     return () => {
       clearTimeout(startTimer);
       stopWakeWatcher();
-      if (typeof startListener === 'function') { try { startListener(); } catch {} }
-      if (typeof endListener === 'function') { try { endListener(); } catch {} }
     };
   }, 'wake-lifecycle');
 
