@@ -7,6 +7,9 @@
  * - Lease checkout/checkin for model routes and scarce resources
  * - Wake policies: immediate, batched, on-resource-free, scheduled, poll-only
  * - Session wake coordinator (resume paused sessions with delivery payloads)
+ * - Wake modes (T2b): 'append' (log-only), 'turn' (real driver turn via
+ *   followup), 'auto' (turn when a model is selected, else append) — resolvable
+ *   per subscription through the hub's `wake_mode` field or via cfg.wakeMode
  * - Dead-letter handling after 5 failed attempts
  *
  * Install: dsh plugin --profile PWtest add "github:<org>/dsh-agent-swarm#<sha>"
@@ -54,6 +57,47 @@ function apply(ctx, config) {
   // <hub-data>/hub-token file (lib/hub-token.cjs). Never a default.
   const DEFAULT_LEASE_TTL = cfg.leaseTtl || 300000; // 5 minutes
   const WAKE_POLL_INTERVAL = cfg.wakePollInterval || 3000; // 3 seconds
+
+  // --- Wake Mode (T2b) ---
+  // 'append' — append the wake text to the session log as a user/message event
+  //            (surfaceOp 'append'); deterministic, no LLM, no model needed.
+  // 'turn'   — drive a real turn via followup(); the agent sees the text and
+  //            reacts (needs a selected model).
+  // 'auto'   — 'turn' when the handle has a model selection, else 'append'.
+  // Resolution precedence: cfg.wakeMode (explicit) > hub subscription
+  // wake_mode field > 'auto'.
+  const WAKE_MODES = new Set(['auto', 'append', 'turn']);
+  const CFG_WAKE_MODE = WAKE_MODES.has(cfg.wakeMode) ? cfg.wakeMode : 'auto';
+
+  // Resolve the wake mode for one session. Explicit config wins; otherwise
+  // consult the hub's subscription rows for this subscriber; otherwise auto.
+  const wakeModeFor = async (sessionId) => {
+    if (CFG_WAKE_MODE !== 'auto') return CFG_WAKE_MODE;
+    try {
+      const subs = await hubCall('GET', '/subscriptions');
+      if (Array.isArray(subs)) {
+        for (const s of subs) {
+          if (s && s.subscriber_id === sessionId && WAKE_MODES.has(s.wake_mode)) {
+            if (s.wake_mode !== 'auto') return s.wake_mode;
+          }
+        }
+      }
+    } catch { /* hub unreachable → auto */ }
+    return 'auto';
+  };
+
+  // Does this handle carry a usable model selection? AgentModel.current()
+  // returns the recorded selection or the options fallback; undefined means a
+  // turn would fail request-build. Unknown API shape → false (conservative:
+  // keep the proven append path).
+  const modelSelected = (h) => {
+    for (const m of [h?.agent?.model, h?.model]) {
+      if (m && typeof m.current === 'function') {
+        try { return !!m.current(); } catch { return false; }
+      }
+    }
+    return false;
+  };
 
   // --- Hub API Client ---
   const hubCall = async (method, pathname, body) => {
@@ -154,20 +198,26 @@ function apply(ctx, config) {
     return `${label} — ${rows.length} delivery(s):\n${lines.join('\n')}\n\nHub inbox: /inbox`;
   };
 
-  // --- Wake Turn Delivery (agents API) ---
-  // Delivers exactly one wake payload into a (possibly paused) session. The
-  // primary path appends the payload directly to the session log as a real
-  // `user/message` event via session.append(..., { surfaceOp: 'append' }):
-  // deterministic, no LLM prompt, no selected-model requirement, and the text
-  // shows up in session/events (and the GUI transcript) immediately. followup()
-  // is the fallback when a session cannot accept a direct append (it queues an
-  // ordinary follow-up turn and needs a selected model). A paused session with
-  // no live agent is revived via agents.resume({ resumeSessionId }) and keeps
-  // its AgentHandle so later wakes stay on the live path. Exactly one commit
-  // path runs per invocation.
+  // --- Wake Turn Delivery (agents API) — T2b turn-kick ---
+  // Delivers exactly one wake payload into a (possibly paused) session in one
+  // of two commit modes:
+  //   turn   — followup(message) drives a REAL driver turn: the loop admits
+  //            the message, the agent reacts, and the reply lands in the
+  //            transcript/GUI. No session.append here (the loop persists the
+  //            input itself → no double injection).
+  //   append — session.append('user/message', message, { surfaceOp:'append' }):
+  //            deterministic, no LLM, no selected-model requirement; the text
+  //            shows up in session/events (and the GUI transcript) but nobody
+  //            reacts (CP-01 semantics, kept as fallback).
+  // 'auto' picks turn only when the handle exposes a model selection
+  // (AgentModel.current() is defined); a never-opened/cold session without a
+  // recorded selection stays on the append path instead of failing request
+  // build. A paused session with no live agent is revived via
+  // agents.resume({ resumeSessionId }) and keeps its AgentHandle so later
+  // wakes stay on the live path. Exactly one commit path runs per invocation.
   const wokenHandles = new Map(); // sessionId -> AgentHandle (held for process lifetime)
 
-  const wakeTurn = async (sessionId, turn) => {
+  const wakeTurn = async (sessionId, turn, mode = 'auto') => {
     // Re-resolve per call: the agents service may have registered after apply.
     const agents = getAgents();
     const message = {
@@ -177,14 +227,26 @@ function apply(ctx, config) {
       source: { kind: 'user' }
     };
 
-    // Prefer an append directly into the live agent's session log.
     const live = agents?.get?.(sessionId);
-    dbg(`wakeTurn: session=${sessionId} live=${live ? 'FOUND' : 'null'} live.session.append=${live?.session ? typeof live.session.append : 'n/a'} live.followup=${live ? typeof live.followup : 'n/a'} turnLen=${turn.length} turnHead=${JSON.stringify(turn.slice(0, 40))}`);
+    dbg(`wakeTurn: session=${sessionId} mode=${mode} live=${live ? 'FOUND' : 'null'} live.modelSelected=${modelSelected(live)} live.session.append=${live?.session ? typeof live.session.append : 'n/a'} live.followup=${live ? typeof live.followup : 'n/a'} turnLen=${turn.length} turnHead=${JSON.stringify(turn.slice(0, 40))}`);
     if (live) {
+      const wantTurn = (mode === 'turn' || (mode === 'auto' && modelSelected(live)))
+        && typeof live.followup === 'function';
+      if (wantTurn) {
+        try {
+          live.followup(message);
+          dbg(`wakeTurn: session=${sessionId} -> live.followup(message.id=${message.id}) [turn]`);
+          return 'live-turn';
+        } catch (e) {
+          // Followup rejected (busy/owned): fall through to append rather than
+          // dead-lettering; the append is still visible to the user.
+          dbg(`wakeTurn: session=${sessionId} live.followup THREW: ${e.message}; trying append`);
+        }
+      }
       if (live.session && typeof live.session.append === 'function') {
         try {
           live.session.append('user/message', message, { surfaceOp: 'append' });
-          dbg(`wakeTurn: session=${sessionId} -> live.session.append(message.id=${message.id})`);
+          dbg(`wakeTurn: session=${sessionId} -> live.session.append(message.id=${message.id}) [append]`);
           return 'live-append';
         } catch (e) {
           // Unentered store session, reentrant append, serialization, etc.:
@@ -194,7 +256,7 @@ function apply(ctx, config) {
       }
       if (typeof live.followup === 'function') {
         live.followup(message);
-        dbg(`wakeTurn: session=${sessionId} -> live.followup(message.id=${message.id})`);
+        dbg(`wakeTurn: session=${sessionId} -> live.followup(message.id=${message.id}) [last-resort]`);
         return 'live-followup';
       }
     }
@@ -203,17 +265,25 @@ function apply(ctx, config) {
     if (agents && typeof agents.resume === 'function') {
       const handle = await agents.resume({ resumeSessionId: sessionId });
       const agent = handle && handle.agent;
-      dbg(`wakeTurn: session=${sessionId} resume handle=${handle ? 'obj' : null} handle.agent=${agent ? 'obj' : null} agent.session.append=${agent?.session ? typeof agent.session.append : 'n/a'} agent.followup=${agent ? typeof agent.followup : 'n/a'}`);
+      dbg(`wakeTurn: session=${sessionId} resume handle=${handle ? 'obj' : null} handle.agent=${agent ? 'obj' : null} modelSelected=${modelSelected(handle)} agent.session.append=${agent?.session ? typeof agent.session.append : 'n/a'} agent.followup=${agent ? typeof agent.followup : 'n/a'}`);
+      const wantTurn = (mode === 'turn' || (mode === 'auto' && modelSelected(handle)))
+        && agent && typeof agent.followup === 'function';
+      if (wantTurn) {
+        agent.followup(message);
+        wokenHandles.set(sessionId, handle);
+        dbg(`wakeTurn: session=${sessionId} -> resume.agent.followup(message.id=${message.id}) [turn]`);
+        return 'resume-turn';
+      }
       if (agent && agent.session && typeof agent.session.append === 'function') {
         agent.session.append('user/message', message, { surfaceOp: 'append' });
         wokenHandles.set(sessionId, handle);
-        dbg(`wakeTurn: session=${sessionId} -> resume.agent.session.append(message.id=${message.id})`);
+        dbg(`wakeTurn: session=${sessionId} -> resume.agent.session.append(message.id=${message.id}) [append]`);
         return 'resume-append';
       }
       if (agent && typeof agent.followup === 'function') {
         agent.followup(message);
         wokenHandles.set(sessionId, handle);
-        dbg(`wakeTurn: session=${sessionId} -> resume.agent.followup(message.id=${message.id})`);
+        dbg(`wakeTurn: session=${sessionId} -> resume.agent.followup(message.id=${message.id}) [last-resort]`);
         return 'resume-followup';
       }
     }
@@ -243,10 +313,11 @@ function apply(ctx, config) {
     const turn = await buildWakeTurn(pendingDeliveries);
     try {
       // Drive one summary turn on the session (live agent, or resume if paused).
-      const via = await wakeTurn(sessionId, turn);
+      const mode = await wakeModeFor(sessionId);
+      const via = await wakeTurn(sessionId, turn, mode);
       for (const d of pendingDeliveries) await ackRow(d.id);
       logger.info(`Session ${sessionId} woken (${via}) with ${pendingDeliveries.length} deliveries`);
-      return { ok: true, delivered: pendingDeliveries.length };
+      return { ok: true, delivered: pendingDeliveries.length, mode, via };
     } catch (e) {
       // Manual /wake: never dead-letter. Busy (owned elsewhere) → leave the
       // rows for the owning process; anything else → release for a later attempt.
@@ -269,7 +340,8 @@ function apply(ctx, config) {
     for (const d of pending) await claimRow(d.id);
     const turn = await buildWakeTurn(pending, 'Batched wake');
     try {
-      const via = await wakeTurn(sessionId, turn);
+      const mode = await wakeModeFor(sessionId);
+      const via = await wakeTurn(sessionId, turn, mode);
       for (const d of pending.slice(0, 10)) await ackRow(d.id);
       logger.info(`Batched wake delivered to ${sessionId} (${via})`);
       return { ok: true, batched: pending.length };
@@ -342,7 +414,8 @@ function apply(ctx, config) {
           const turn = await buildWakeTurn(subs);
 
           try {
-            const via = await wakeTurn(subscriber, turn);
+            const mode = await wakeModeFor(subscriber);
+            const via = await wakeTurn(subscriber, turn, mode);
             for (const d of subs) await ackRow(d.id);
             dbg(`watcher: subscriber=${subscriber} OK via=${via} acked=${subs.length}`);
             logger.info(`Watcher woke ${subscriber} (${via}) with ${subs.length} delivery(s)`);
