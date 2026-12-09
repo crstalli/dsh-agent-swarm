@@ -698,6 +698,37 @@ function apply(ctx, config) {
       return;
     }
 
+    // List all topics (T2b usability): unique names derived from broadcasts
+    // and subscription rows, with pending/acked depth and subscriber counts.
+    if (pathname === '/topics' && method === 'GET') {
+      const names = new Set();
+      for (const b of store.broadcasts) if (b.name) names.add(b.name);
+      for (const s of store.subscriptions) {
+        if (s.broadcast_name) names.add(s.broadcast_name);
+        if (s.topic) names.add(s.topic);
+      }
+      const list = [...names].sort().map((name) => {
+        const rows = store.deliveries.filter(d => {
+          const b = d.broadcast_id ? store.broadcasts.find(x => x.id === d.broadcast_id) : null;
+          return (b && b.name === name) || d.topic === name;
+        });
+        const ackedRows = store.deliveriesAcked.filter(d => {
+          const b = d.broadcast_id ? store.broadcasts.find(x => x.id === d.broadcast_id) : null;
+          return (b && b.name === name) || d.topic === name;
+        });
+        return {
+          topic: name,
+          pending: rows.filter(d => d.status === 'pending' || d.status === 'waking').length,
+          acked: ackedRows.length,
+          subscribers: store.subscriptions
+            .filter(s => s.broadcast_name === name || s.topic === name)
+            .map(s => s.subscriber_id)
+        };
+      });
+      sendJson(res, 200, list);
+      return;
+    }
+
     // Topic messages: same as /broadcasts with the topic name in the path.
     // Any client can publish to any topic (multi-publisher per topic).
     const topicMsgMatch = pathname.match(/^\/topics\/([^\/]+)\/messages$/);
@@ -793,7 +824,10 @@ function apply(ctx, config) {
 
     // === SUBSCRIPTIONS ===
     // Subscribe a session to a topic (multi-subscriber fan-out). `topic` is
-    // an alias for `broadcast_name`.
+    // an alias for `broadcast_name`. Optional `wake_mode` (T2b): 'auto' |
+    // 'append' | 'turn' — how resource-mgr wakes this subscriber when a
+    // delivery for it arrives. Validated; unknown values are rejected.
+    const WAKE_MODES = new Set(['auto', 'append', 'turn']);
     if (pathname === '/subscriptions' && method === 'POST') {
       const body = await parseBody(req);
       const name = body.broadcast_name || body.topic;
@@ -801,11 +835,17 @@ function apply(ctx, config) {
         sendJson(res, 400, { error: 'subscriber_id and broadcast_name (or topic) are required' });
         return;
       }
+      const wakeMode = body.wake_mode || 'auto';
+      if (!WAKE_MODES.has(wakeMode)) {
+        sendJson(res, 400, { error: `wake_mode must be one of: ${[...WAKE_MODES].join(', ')} (got ${JSON.stringify(wakeMode)})` });
+        return;
+      }
       const sub = {
         id: store.generateId(),
         subscriber_id: body.subscriber_id,
         broadcast_name: name,
         wake_policy: body.wake_policy || 'immediate',
+        wake_mode: wakeMode,
         created_at: new Date().toISOString()
       };
       store.subscriptions.push(sub);
@@ -816,6 +856,18 @@ function apply(ctx, config) {
 
     if (pathname === '/subscriptions' && method === 'GET') {
       sendJson(res, 200, store.subscriptions);
+      return;
+    }
+
+    // Delete one subscription (cleanup / unsubscribe).
+    const subDeleteMatch = pathname.match(/^\/subscriptions\/([^\/]+)$/);
+    if (subDeleteMatch && method === 'DELETE') {
+      const id = decodeURIComponent(subDeleteMatch[1]);
+      const idx = store.subscriptions.findIndex(s => s.id === id);
+      if (idx === -1) { sendJson(res, 404, { error: 'Subscription not found' }); return; }
+      const [removed] = store.subscriptions.splice(idx, 1);
+      saveAll();
+      sendJson(res, 200, { deleted: removed.id });
       return;
     }
 
@@ -1044,12 +1096,13 @@ function apply(ctx, config) {
     ack: (deliveryId) => store.ackDelivery(deliveryId),
 
     getBroadcasts: () => [...store.broadcasts],
-    subscribe: (subscriberId, broadcastName, wakePolicy) => {
+    subscribe: (subscriberId, broadcastName, wakePolicy, wakeMode) => {
       const sub = {
         id: store.generateId(),
         subscriber_id: subscriberId,
         broadcast_name: broadcastName,
         wake_policy: wakePolicy || 'immediate',
+        wake_mode: wakeMode || 'auto',
         created_at: new Date().toISOString()
       };
       store.subscriptions.push(sub);
