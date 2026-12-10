@@ -1,12 +1,13 @@
 {
   "name": "dsh-agent-swarm",
   "version": "1.0.0",
-  "description": "Agent-swarm coordination for DeepSeek Harness: an in-process hub (coord-core) plus thin-client plugins (mode-system, resource-mgr) and a supervised Discord bridge (discord-bot).",
+  "description": "Agent-swarm coordination for DeepSeek Harness: an in-process hub (coord-core), thin-client plugins (mode-system, resource-mgr, coord-tools) and a supervised Discord bridge (discord-bot).",
   "type": "module",
   "exports": {
     "./coord-core": "./coord-core/index.js",
     "./mode-system": "./mode-system/index.js",
     "./resource-mgr": "./resource-mgr/index.js",
+    "./coord-tools": "./coord-tools/index.js",
     "./discord-bot": "./discord-bot/index.js",
     "./coord-core/harness-bridge.js": "./coord-core/harness-bridge.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
@@ -19,6 +20,7 @@
     "coord-core/harness-patch-template.yml",
     "mode-system/index.js",
     "resource-mgr/index.js",
+    "coord-tools/index.js",
     "discord-bot/index.js",
     "channel-ui/discord/discord-bot.js",
     "channel-ui/discord/package.json",
