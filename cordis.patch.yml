@@ -21,5 +21,8 @@
     - id: resource-mgr
       name: dsh-agent-swarm/resource-mgr
 
+    - id: coord-tools
+      name: dsh-agent-swarm/coord-tools
+
     - id: discord-bot
       name: dsh-agent-swarm/discord-bot

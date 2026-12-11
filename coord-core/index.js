@@ -760,7 +760,32 @@ function apply(ctx, config) {
     }
 
     if (pathname === '/broadcasts' && method === 'GET') {
-      sendJson(res, 200, store.broadcasts);
+      // Opt-in replay filters (T4): ?topic=<name>&since=<ISO|epoch-ms>&last=N
+      // [&project_id=<id>]. With NO filter params the full list is returned
+      // unchanged — resource-mgr's deliveryText resolves broadcasts by id
+      // from the full array, so the default shape must not move. When any
+      // filter is present, `last` defaults to 50 (cap 500) and rows come back
+      // in chronological order (newest last), ready for replay.
+      const params = new URL(req.url, 'http://127.0.0.1').searchParams;
+      const topic = params.get('topic');
+      const since = params.get('since');
+      const lastRaw = params.get('last');
+      const projectId = params.get('project_id');
+      if (topic === null && since === null && lastRaw === null && projectId === null) {
+        sendJson(res, 200, store.broadcasts);
+        return;
+      }
+      let rows = store.broadcasts.slice();
+      if (topic && topic !== '*') rows = rows.filter(b => b.name === topic);
+      if (projectId) rows = rows.filter(b => (b.project_id || 'default') === projectId);
+      if (since) {
+        const sinceMs = /^\d+$/.test(since) ? Number(since) : Date.parse(since);
+        if (Number.isFinite(sinceMs)) rows = rows.filter(b => Date.parse(b.created_at) >= sinceMs);
+      }
+      let last = lastRaw === null ? 50 : parseInt(lastRaw, 10);
+      if (!Number.isFinite(last) || last < 1) last = 50;
+      if (last > 500) last = 500;
+      sendJson(res, 200, rows.slice(-last));
       return;
     }
 
