@@ -1,0 +1,72 @@
+New Session
+Plugins
+Automation tasks
+More
+Workspaces
+ephemeral
+task-graph-preset-fixture-20261204
+plugins
+projects
+f
+ai
+New Session
+Setup Disc Golf Swing Analysis
+4h
+F:\ai\dsh-agent-swarm --- Readme.md. Cre
+1d
+Ready Response Test
+1d
+Reply with READY command
+1d
+Test Exact Reply READY
+1d
+Readiness Check Reply Request
+1d
+SIM Persistence Verification After DSH Restart
+2d
+SIM Plugin Automated Verification Script
+2d
+Automated SIM plugin verification in
+2d
+github:crstalli/subagent-pool Okay... Go
+2d
+Setup Disc Golf Swing Analysis (1)
+16d
+Setup Disc Golf Swing Analysis
+16d
+Personal assistant.
+19d
+images-Disc Golf Swing Analysis
+21d
+work on the chrome-eye skill..
+22d
+Replace Windows Bridge for Direct WSL Calls
+22d
+F:\ai\plugins\subagent-pool - can you do
+27d
+Please create a subagent to
+28d
+Please create a subagent to
+28d
+Please create a subagent to
+28d
+F:\ai\nsfw\videos\video-pipeline-v7 You
+See F:\ai\nsfw\PORN_AGENT.md for instruc
+1mo
+You are the Coordinator for
+1mo
+Show less
+cztl
+Ungrouped
+More
+Into the Unknown
+Preview
+ai
+Project (Cordis)
+Describe what you want to build, / commands, @ files or sessions
+Full access
+kimi-k3
+F:\ai\nsfw\videos\video-pipeline-v7 You
+/mnt/f/ai
+29d ago
+Idle
