@@ -1,4 +1,4 @@
-# TASKGRAPH — dsh-agent-swarm spec close-out
+# TASKGRAPH: dsh-agent-swarm spec close-out
 
 **Repo:** `/mnt/f/ai/plugins/dsh-agent-swarm` · origin `crstalli/dsh-agent-swarm` · master = merged, validated work.
 **Spec source of truth:** `/mnt/f/ai/dsh-agent-swarm/` (cards 00–10 + `docs/REQUIREMENTS.md`). Audit of gaps vs HEAD `a08cf9c` completed 2026-12-03.
@@ -28,8 +28,8 @@ A user driving the system (GUI + Discord) can:
 - **Test-store hygiene (T11, permanent):** the coord-test store (`~/.dsh-hub/coord-test`) is test scratch — never let it accumulate. Each e2e cleans up its own subscriptions on exit; between runs, purge stale `subscriptions.json` / `broadcasts.json` / `deliveries*.json` rows (hub must be stopped to hand-edit, or use the REST DELETE routes). A run that leaves rows behind is not done.
 
 ### Current state snapshot (update each round)
-- **Done:** N0 audit of all cards vs HEAD `a08cf9c` (report delivered 2026-12-03); T1 token+auth (2026-12-04, `07adb02`, merged to master as `5778665`); T2 wake-path + T3 dead-listener cleanup (2026-12-08, `56fc44d`, merged to master as `99c0de0`); **CP-01 tagged `cp-01-hardened-core` 2026-12-08** (user approval via session chat, Decision #10); T2b wake turn-kick (2026-12-09, `8284c02`+`b1d6154`+`acc2a2c` on `t02b-turn-kick`, v5 e2e LIVE-PASS+COLD-PASS true, screenshot verdict PASS — Decision #12).
-- **Working on:** merge `t02b-turn-kick` → master (`--no-ff`), then branch B (T4 coord.* tools + T5 read_playbook/mode-fork) and branch C (T6 wake policies). CP-02 tag only after T4+T5 validated.
+- **Done:** N0 audit of all cards vs HEAD `a08cf9c` (report delivered 2026-12-03); T1 token+auth (2026-12-04, `07adb02`, merged to master as `5778665`); T2 wake-path + T3 dead-listener cleanup (2026-12-08, `56fc44d`, merged to master as `99c0de0`); **CP-01 tagged `cp-01-hardened-core` 2026-12-08** (user approval via session chat, Decision #10); T2b wake turn-kick (2026-12-09, `8284c02`+`b1d6154`+`acc2a2c` on `t02b-turn-kick`, v5 e2e LIVE-PASS+COLD-PASS true, screenshot verdict PASS — Decision #12); T5 read_playbook/mode-fork (2026-12-11, `5ad84f0`+`df3a99e` on `t05-mode-fork`, self-contained e2e 74/74 green — prompt_history fix: array state rows survive fork).
+- **Working on:** branch B remainder — T4 coord.* tools (t04-coord-tools); then branch C (T6 wake policies). CP-02 tag only after T4+T5 validated (T5 ✅; T4 pending).
 - **Test stack state:** **Main GUI 3080 (pid 1306)** — in-process hub 4100 healthy; exactly **one** GUI-managed discord-bot child (respawns on kill, Decision #11). Stray test GUIs killed 12-09: 3090 (sim-records, pid 25695), 3092 (t2-e2e throwaway, pid 93253), standalone hub 4110 (pid 59477). **Discord bridge round-trip validated 12-09** (Decision #11): webhook message → `📥 Discord → DSH (harness)` pickup → agent turn → `🤖 **Agent** DISCORD-OK` in channel, ~4 s, exactly one reply. CP-01 review package: `/mnt/f/ai/cp01-review/` + `cp01-review.zip` (Decision #9). Re-run recipe: `tests/t2-e2e/e2e.mjs`; green-run evidence persisted (screenshots 01–04 + acked records).
 - **Observation (12-09):** harness bridge on 3120 ("discord-bridge" profile) restarts every few minutes (pid 65915→157732→173954→178504 within ~1 h; each restart re-inventories 64 sessions → backfill lines in bot.log). Functionally harmless (round-trip passed) — T2b did NOT investigate (scope was turn-kick); carried forward to T6 wake-policies work.
 
@@ -50,6 +50,142 @@ A user driving the system (GUI + Discord) can:
 | 12 | 12-09 | **T2b validated and merged.** v5 e2e run3 (16:57–16:59 UTC) on the real test stack (hub 4110 / harness 3130 / GUI 3090): LIVE-PASS true (`wakeDup:1`, `reacted:true`, WOKEN reply in 13 s) and COLD-PASS true (lock-aware candidate scan picked `session-3ecd3eb9`, `sawWake:true`, `wakeDup:1`, `reacted:true`). Cold-branch fix: `lockFree()` flock probe skips sessions owned by other write handles (run2 failed COLD only because stray GUI pid 1542 on 3093 held the lock of the auto-picked candidate). Screenshot verdict **PASS** via bonzai-rtx-img subagent f6b0adfc (01–04 corroborate single wake injection + exact WOKEN; 05 cold-session nav gap accepted — reaction asserted from session log). Commits `8284c02` (hub wake_mode/topics/DELETE), `b1d6154` (resource-mgr turn-kick), `acc2a2c` (v5 e2e). No cp tag (CP-02 waits for T4+T5) | run3 log `/tmp/t2e2e-run3.log`; screenshots `/mnt/f/ai/t2-e2e/01…05*.png` (11:57–11:59 ET); T11 purge executed after run3 |
 
 ---
+
+## NOW
+- Goal: MVP close-out — GUI+Discord user can drive the swarm end to end (see Goal above).
+- Updated: 2026-12-11
+- Selected root: BASE
+- Next node: T4
+
+## Ready frontier
+| id | parent | priority | objective |
+|----|--------|----------|-----------|
+| T4 | none | P0 | coord.publish/inbox/subscribe/unsubscribe/ack tools + replay endpoint |
+| T6 | none | P1 | wake-policy routing (batched/scheduled/on-resource-free/poll-only) + dead-letter parent notify |
+| T7 | none | P1 | SESSION.md writer + session-event seam decision |
+| T9 | none | P1 | bridge-safe flag + confirm step + access docs |
+
+## Task blocks (validator schema — mirrors the node table above)
+
+### BASE — baseline audit
+- Objective: frozen baseline of the audited codebase (base/audit-a08cf9c)
+- Priority: P0
+- Status: merged
+- Parent: none
+- Depends on: none
+
+### CP-01 — hardened core
+- Objective: token auth + wake-path fix + dead-listener cleanup validated end to end
+- Priority: P0
+- Status: validated
+- Parent: none
+- Depends on: T1, T2, T3
+
+### T1 — token + auth
+- Objective: no default token; Bearer auth across hub/modes/resources/bot
+- Priority: P0
+- Status: merged
+- Parent: none
+- Depends on: none
+
+### T2 — wake-path fix
+- Objective: stale subscribers lazy-resolve; paused sessions resume correctly
+- Priority: P0
+- Status: merged
+- Parent: none
+- Depends on: T1
+
+### T3 — dead-listener cleanup (folded into T2)
+- Objective: remove dead ctx.on session listeners
+- Priority: P0
+- Status: merged
+- Parent: none
+- Depends on: T2
+
+### T2b — wake turn-kick + topics usability
+- Objective: wake_mode turn drives real agent turns; topics/queues usability; reaction-asserting e2e
+- Priority: P0
+- Status: merged
+- Parent: none
+- Depends on: CP-01
+
+### CP-02 — agent-driven swarm
+- Objective: agent surface complete (coord tools + mode fork/playbooks)
+- Priority: P0
+- Status: pending
+- Parent: none
+- Depends on: T4, T5
+
+### T4 — coord.* agent tools + replay
+- Objective: flat coord.publish/inbox/subscribe/unsubscribe/ack tools + last-N/since replay
+- Priority: P0
+- Status: pending
+- Parent: none
+- Depends on: CP-01
+
+### T5 — read_playbook + mode-fork
+- Objective: read_playbook(section) tool; /mode set forks session row; token estimate
+- Priority: P0
+- Status: merged
+- Parent: none
+- Depends on: CP-01
+- Git tag: ckpt/t05-mode-fork-1
+
+### T6 — wake policies
+- Objective: batched/scheduled/on-resource-free/poll-only routing; dead-letter → parent notify
+- Priority: P1
+- Status: pending
+- Parent: none
+- Depends on: CP-01
+
+### T7 — SESSION.md writer
+- Objective: SESSION.md on spawn/status-change/completion + session-event seam decision
+- Priority: P1
+- Status: pending
+- Parent: none
+- Depends on: BASE
+
+### T8 — SQLite WAL store (post-MVP)
+- Objective: store → SQLite WAL per frozen spec
+- Priority: P2
+- Status: pending
+- Parent: none
+- Depends on: RC-01
+
+### T9 — bridge-safe flag + docs
+- Objective: bridge-safe flag, confirm step, access docs (Tailscale/CF Tunnel)
+- Priority: P1
+- Status: pending
+- Parent: none
+- Depends on: BASE
+
+### T9b — PWA channel-ui (post-MVP)
+- Objective: PWA served from hub, tree access + offline queue
+- Priority: P2
+- Status: pending
+- Parent: none
+- Depends on: RC-01
+
+### T10 — integrator (post-MVP)
+- Objective: 2-host-process e2e + integration/README + DECISIONS + per-card acceptance checks
+- Priority: P2
+- Status: pending
+- Parent: none
+- Depends on: RC-01
+
+### RC-01 — release candidate
+- Objective: checkpoint + no known regressions + docs current
+- Priority: P1
+- Status: pending
+- Parent: none
+- Depends on: CP-02, T6, T9
+
+### T11 — coord-test store hygiene (standing)
+- Objective: coord-test store never accumulates stale rows; each run cleans up after itself
+- Priority: P0
+- Status: merged
+- Parent: none
+- Depends on: none
 
 ## Task graph (branching, with merge points)
 
@@ -148,7 +284,7 @@ flowchart TB
 | T3 | 03 | Remove dead `ctx.on('session/start'|'end')` listeners; replace with harness heartbeat (STATUS open, vet bug #3) | (in T2) | T2 | no `ctx.on('session/` in grep; watcher starts within ~2s of hub boot | ✅ done 12-08 (folded into T2) | `git grep "ctx.on('session/"` clean on master; hub watcher drives pending deliveries directly — t2-e2e timeline publish→wake in seconds with no session/start|end listener |
 | T2b | 03 | **Wake turn-kick**: after delivery injection, kick a real agent turn on the injected prompt (e.g. `wake_mode:'turn'` per subscription/publish or default-on when a model is selected); avoid double-injection (append writes the transcript event, followup queues an inbox copy); handle paused-session path; plus topics/queues usability (create topic, subscribe, publish prompt, inspect queue depth) | t02b-turn-kick | CP-01 | e2e publishes "Reply with exactly: WOKEN" into a topic → second `assistant/message` turn appears in transcript (live AND paused branches); no duplicated message in transcript; screenshot shows the agent reacting; queue depth observable via `GET /topics/<name>` | ✅ done (12-09) | v5 e2e run3 16:57–16:59 UTC: LIVE-PASS true (`wakeDup:1`, `reacted:true`, WOKEN reply 13 s) + COLD-PASS true (`session-3ecd3eb9`, `sawWake:true`, `wakeDup:1`, `reacted:true`); screenshots 01–04 corroborate single injection + exact WOKEN (bonzai-rtx-img verdict PASS, Decision #12); cold-branch screenshot gap accepted (nav best-effort=false; reaction asserted from session log) |
 | T4 | 02 | Agent tools `coord.publish/inbox/subscribe/unsubscribe/ack` (flat names) + replay endpoint (last-N/since) | t04-coord-tools | CP-01 | in-session agent calls coord.publish; second session's coord.inbox shows delivery; late subscriber replays; ack removes from inbox | ⬜ todo | — |
-| T5 | 04/05 | `read_playbook(section)` tool; `/mode set` **forks** (new session row, same lineage/state, old archived); token estimate | t05-mode-fork | CP-01 | `/mode set` produces child row (parent_id set, old row archived) with new prompt_hash; read_playbook returns section text | ⬜ todo | — |
+| T5 | 04/05 | `read_playbook(section)` tool; `/mode set` **forks** (new session row, same lineage/state, old archived); token estimate | t05-mode-fork | CP-01 | `/mode set` produces child row (parent_id set, old row archived) with new prompt_hash; read_playbook returns section text | ✅ done 12-11 | `5ad84f0`+`df3a99e` on `t05-mode-fork`; e2e `tests/t5-mode-fork/e2e.mjs` self-contained (spawns throwaway hub) 74/74 green: child row w/ parent_id+state copy+new prompt_hash, parent archived, rows never mutated, cache hit/miss by hash, playbooks fresh-read, `/mode set` forks via command handler, compileAndSet alias |
 | T6 | 03 | Wake-policy routing in watcher: batched, scheduled, on-resource-free, poll-only; dead-letter → notify parent | t06-wake-policies | CP-01 | each policy produces the right wake timing in test; dead-lettered delivery yields parent notification | ⬜ todo | — |
 | T7 | 01 | SESSION.md writer (spawn/status-change/completion) + decision: real session-event seam vs gateway-mirror-only | t07-session-md | base | SESSION.md appears for a spawned session with correct frontmatter; decision recorded in Decision log | ⬜ todo | — |
 | T8 | 00 | Store → SQLite WAL (frozen spec) | t08-sqlite | RC-01 | all existing endpoints pass unchanged on SQLite; store survives restart | ⬜ todo (post-MVP) | — |
@@ -174,3 +310,4 @@ flowchart TB
 - **12-08 addendum:** machine rebooted 12-07 23:33; main GUI restarted 07:05 on post-fix code — hub 4100 T1 auth live (401 no-token), bot 401-spam healed (0 HTTP 401s in bot.log; Decision #6 closed). Built CP-01 review package `/mnt/f/ai/cp01-review/` (+ zip): README with zero-context review steps and sign-off block; visual verdict PASS recorded in-session (bonzai-rtx-img pool failed 3×). **CP-01 next:** user sign-off on the package → tag `cp-01-hardened-core`.
 - **12-08 (CP-01 tagged):** user reviewed the package and asked three questions (subscription direction; topics/queues + prompt injection; "I didn't see the agent act"). Answers grounded in code: subscriptions are created explicitly via `POST /subscriptions` by any client (sessions are passive, hub is storage+fan-out, resource-mgr pushes deliveries); topics/queues already exist (publish → one delivery row per subscriber = live queue); and the user's observation is correct — `wakeTurn` appends only, no turn is kicked, confirmed by the persisted transcript (seq 21 ends at the wake message) and screenshot 04. User chose "Tag CP-01 now; kick+topics next" → package updated (corrected screenshot provenance: 01–03 Dec 5; §7 known-limitation note; added `evidence/session-transcript.jsonl`; re-zipped, 13 files) and **tagged `cp-01-hardened-core`** (Decision #10). New node **T2b** added for the turn-kick + topics/queues usability + reaction-asserting e2e. Next: cut `t02b-turn-kick`.
 - **12-09 (Discord bridge validated):** full Discord round-trip proven on the live stack — webhook-posted message in #test-exact-reply-ready → bot pickup (`📥 Discord → DSH (harness)`) → agent turn in session-673ef7de → `🤖 **Agent** DISCORD-OK` posted back, ~4 s, exactly one reply (08:33 UTC). Root-caused and fixed earlier duplicate replies (3–4×): stray `dsh web` test GUIs (3090/3092) each spawned a competing discord-bot against hub 4100 + same token — killed both GUIs, their bots, and standalone hub 4110 (Decision #11); GUI-managed bot auto-respawns and is now the single instance. Also: 12-09 01:57 EST AbortError burst in bot.log was transient fetch timeouts — polling loop healthy since. Noted for T2b: harness bridge 3120 pid churns every few minutes (harmless so far). Remaining backlog unchanged: T2b, T4–T10.
+- **12-11 (T5 validated):** `/mode set` now forks — new session row with `parent_id` + full state copy, old row archived, rows never mutated in place; hash-keyed compile cache (hit on identical task card, miss on change); playbooks on disk with fresh-read `read_playbook(section)`; token estimate on fork; `compileAndSet` legacy alias preserved. Bug found+fixed during e2e: `prompt_history` (an ARRAY state row) was dropped by the JSON-only state copy — copy now preserves arrays and appends a `forked_from` marker entry. Self-contained e2e `tests/t5-mode-fork/e2e.mjs` (spawns throwaway coord-core, cleans up) 74/74 green. Commits `5ad84f0`+`df3a99e` on `t05-mode-fork`. Remaining: T4 (branch B), T6–T10.
